@@ -1,0 +1,107 @@
+// 鼠标和触屏的小肉垫喵~ 点按、双击、滚轮都接住
+use crate::state::*;
+use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Position;
+use std::time::{Duration, Instant};
+
+impl App {
+    pub fn on_mouse(&mut self, mouse: MouseEvent) {
+        let pos = Position::new(mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let hit = self.hits.iter().rev().find(|(rect, _)| rect.contains(pos)).map(|(_, hit)| *hit);
+                if let Some(hit) = hit {
+                    self.on_hit(hit);
+                } else if matches!(self.modal, Modal::Menu(_) | Modal::Help { .. }) {
+                    self.modal = Modal::None;
+                } else if matches!(self.modal, Modal::None) {
+                    if let Some(index) = self.pane_areas.iter().position(|rect| rect.contains(pos)) {
+                        self.active = index;
+                    }
+                }
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                if !matches!(self.modal, Modal::None) {
+                    return;
+                }
+                if let Some(index) = self.pane_areas.iter().position(|rect| rect.contains(pos)) {
+                    self.active = index;
+                }
+                if let Some(Hit::Row(pane, row)) = self
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|(rect, _)| rect.contains(pos))
+                    .map(|(_, hit)| *hit)
+                {
+                    self.active = pane;
+                    self.panes[pane].set_cursor(row);
+                }
+                if self.pane_areas.iter().any(|rect| rect.contains(pos)) {
+                    self.open_menu();
+                }
+            }
+            MouseEventKind::ScrollUp => self.on_scroll(pos, -3),
+            MouseEventKind::ScrollDown => self.on_scroll(pos, 3),
+            _ => {}
+        }
+    }
+
+    fn on_scroll(&mut self, pos: Position, delta: isize) {
+        match &mut self.modal {
+            Modal::None => {
+                if let Some(index) = self.pane_areas.iter().position(|rect| rect.contains(pos)) {
+                    self.active = index;
+                }
+                self.panes[self.active].cursor_by(delta);
+            }
+            Modal::Menu(_) => self.menu_vertical(delta.signum() as isize),
+            Modal::Settings(_) => self.settings_move(delta.signum() as isize),
+            Modal::Conflict(c) => {
+                c.cursor = ((c.cursor as isize + delta.signum() as isize + 4) % 4) as usize;
+            }
+            Modal::Help { scroll } => {
+                *scroll = scroll.saturating_add_signed(delta.clamp(-1, 1) as i16);
+            }
+            _ => {}
+        }
+    }
+
+    fn on_hit(&mut self, hit: Hit) {
+        match hit {
+            Hit::Hint(Hint::Parent) => self.go_parent(),
+            Hit::Hint(Hint::Menu) => self.open_menu(),
+            Hit::Hint(Hint::Settings) => self.open_settings(),
+            Hit::Hint(Hint::Help) => self.modal = Modal::Help { scroll: 0 },
+            Hit::Hint(Hint::Quit) => self.quit = true,
+            Hit::Parent(pane) => {
+                self.active = pane;
+                self.go_parent();
+            }
+            Hit::Row(pane, row) => {
+                self.active = pane;
+                self.panes[pane].set_cursor(row);
+                let now = Instant::now();
+                let double = self.click.is_some_and(|(then, p, r)| {
+                    p == pane && r == row && now.duration_since(then) < Duration::from_millis(450)
+                });
+                if double {
+                    self.click = None;
+                    self.open_current();
+                } else {
+                    self.click = Some((now, pane, row));
+                }
+            }
+            Hit::MenuItem(index) => {
+                if let Modal::Menu(menu) = &mut self.modal {
+                    menu.cursor = index.min(menu.entries.len().saturating_sub(1));
+                }
+                self.activate_menu();
+            }
+            Hit::SettingsCategory(index) => self.settings_select_category(index),
+            Hit::SettingsRow(index) => self.settings_select_option(index),
+            Hit::Conflict(index) => self.conflict_apply(index),
+            Hit::Confirm(yes) => self.delete_apply(yes),
+        }
+    }
+}

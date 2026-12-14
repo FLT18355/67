@@ -1,0 +1,227 @@
+// 键盘的小耳朵喵~ 四向菜单和平铺设置都从这里听懂
+use crate::state::*;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+impl App {
+    pub fn on_key(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            self.quit = true;
+            return;
+        }
+        let mode = match &self.modal {
+            Modal::None => 0,
+            Modal::Menu(_) => 1,
+            Modal::Settings(_) => 2,
+            Modal::Confirm(_) => 3,
+            Modal::Conflict(_) => 4,
+            Modal::Input(_) => 5,
+            Modal::Help { .. } => 6,
+        };
+        match mode {
+            0 => self.key_main(key),
+            1 => self.key_menu(key),
+            2 => self.key_settings(key),
+            3 => self.key_confirm(key),
+            4 => self.key_conflict(key),
+            5 => self.key_input(key),
+            _ => self.key_help(key),
+        }
+    }
+
+    fn key_main(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('q') if !ctrl => self.quit = true,
+            KeyCode::Tab => self.active = self.other(),
+            KeyCode::Left | KeyCode::Right => self.active = self.other(),
+            KeyCode::Up | KeyCode::Char('k') if !ctrl => self.panes[self.active].cursor_by(-1),
+            KeyCode::Down | KeyCode::Char('j') if !ctrl => self.panes[self.active].cursor_by(1),
+            KeyCode::PageUp => self.panes[self.active].cursor_by(-10),
+            KeyCode::PageDown => self.panes[self.active].cursor_by(10),
+            KeyCode::Home | KeyCode::Char('g') if !ctrl => self.panes[self.active].set_cursor(0),
+            KeyCode::End | KeyCode::Char('G') => {
+                let last = self.panes[self.active].entries.len().saturating_sub(1);
+                self.panes[self.active].set_cursor(last);
+            }
+            KeyCode::Enter | KeyCode::Char('l') if !ctrl => self.open_current(),
+            KeyCode::Backspace | KeyCode::Char('h') if !ctrl => self.go_parent(),
+            KeyCode::Char(' ') => self.panes[self.active].toggle(),
+            KeyCode::Char('a') if !ctrl => self.select_all(),
+            KeyCode::Char('m') if !ctrl => self.open_menu(),
+            KeyCode::Char('n') if !ctrl => {
+                self.modal = Modal::Input(Input::new(InputKind::NewDir, ""));
+            }
+            KeyCode::Char('t') if !ctrl => {
+                self.modal = Modal::Input(Input::new(InputKind::NewFile, ""));
+            }
+            KeyCode::Char('r') if !ctrl => self.rename_input(),
+            KeyCode::Char('d') if !ctrl => self.delete_request(),
+            KeyCode::Char('x') if !ctrl => self.system_open(),
+            KeyCode::Char('e') if !ctrl => self.extract_selected(false),
+            KeyCode::Char('E') => self.extract_selected(true),
+            KeyCode::Char('z') if !ctrl => self.compress_selected(),
+            KeyCode::F(2) | KeyCode::Char(',') => self.open_settings(),
+            KeyCode::F(1) | KeyCode::Char('?') => self.modal = Modal::Help { scroll: 0 },
+            KeyCode::F(5) => {
+                self.reload_all();
+                self.set_ok("刷新好啦喵~");
+            }
+            KeyCode::Char('r') if ctrl => {
+                self.reload_all();
+                self.set_ok("刷新好啦喵~");
+            }
+            KeyCode::Esc => self.clear_selection(),
+            _ => {}
+        }
+    }
+
+    fn key_menu(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => self.modal = Modal::None,
+            KeyCode::Up | KeyCode::Char('k') => self.menu_vertical(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.menu_vertical(1),
+            KeyCode::Left => self.menu_horizontal(-1),
+            KeyCode::Right => self.menu_horizontal(1),
+            KeyCode::Enter => self.activate_menu(),
+            KeyCode::F(5) => {
+                self.modal = Modal::None;
+                self.reload_all();
+            }
+            KeyCode::F(2) => self.open_settings(),
+            KeyCode::Char(ch) if !ctrl => {
+                self.menu_hotkey(&ch.to_string());
+            }
+            _ => {}
+        }
+    }
+
+    fn key_settings(&mut self, key: KeyEvent) {
+        let (focus, category, option) = match &self.modal {
+            Modal::Settings(modal) => (modal.focus, modal.category, modal.option),
+            _ => return,
+        };
+        let _ = (category, option);
+        match key.code {
+            KeyCode::Esc | KeyCode::F(2) | KeyCode::Char('q') => self.close_settings(),
+            KeyCode::Up | KeyCode::Char('k') => self.settings_move(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.settings_move(1),
+            KeyCode::Left => {
+                if focus == SettingsFocus::Options {
+                    self.settings_adjust(-1);
+                } else {
+                    self.settings_move(-1);
+                }
+            }
+            KeyCode::Right => {
+                if focus == SettingsFocus::Categories {
+                    self.settings_focus_options();
+                } else {
+                    self.settings_adjust(1);
+                }
+            }
+            KeyCode::Tab => {
+                if focus == SettingsFocus::Categories {
+                    self.settings_focus_options();
+                } else {
+                    self.settings_focus_categories();
+                }
+            }
+            KeyCode::Backspace => self.settings_focus_categories(),
+            KeyCode::Enter | KeyCode::Char(' ') => self.settings_enter(),
+            _ => {}
+        }
+    }
+
+    fn key_confirm(&mut self, key: KeyEvent) {
+        let yes = match &self.modal {
+            Modal::Confirm(confirm) => confirm.yes,
+            _ => return,
+        };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('n') => self.delete_apply(false),
+            KeyCode::Char('y') => self.delete_apply(true),
+            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::Char('h') | KeyCode::Char('l') => {
+                self.modal = Modal::Confirm(Confirm {
+                    paths: match &self.modal {
+                        Modal::Confirm(c) => c.paths.clone(),
+                        _ => Vec::new(),
+                    },
+                    yes: !yes,
+                });
+            }
+            KeyCode::Enter => self.delete_apply(yes),
+            _ => {}
+        }
+    }
+
+    fn key_conflict(&mut self, key: KeyEvent) {
+        let cursor = match &self.modal {
+            Modal::Conflict(c) => c.cursor,
+            _ => return,
+        };
+        match key.code {
+            KeyCode::Esc => self.conflict_apply(3),
+            KeyCode::Up => {
+                if let Modal::Conflict(c) = &mut self.modal {
+                    c.cursor = (c.cursor + 3) % 4;
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                if let Modal::Conflict(c) = &mut self.modal {
+                    c.cursor = (c.cursor + 1) % 4;
+                }
+            }
+            KeyCode::Enter => self.conflict_apply(cursor),
+            KeyCode::Char('s') => self.conflict_apply(0),
+            KeyCode::Char('o') => self.conflict_apply(1),
+            KeyCode::Char('k') => self.conflict_apply(2),
+            KeyCode::Char('1') => self.conflict_apply(0),
+            KeyCode::Char('2') => self.conflict_apply(1),
+            KeyCode::Char('3') => self.conflict_apply(2),
+            KeyCode::Char('4') => self.conflict_apply(3),
+            _ => {}
+        }
+    }
+
+    fn key_input(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Modal::Input(input) = &mut self.modal else { return };
+        match key.code {
+            KeyCode::Esc => self.modal = Modal::None,
+            KeyCode::Enter => self.input_submit(),
+            KeyCode::Backspace => input.backspace(),
+            KeyCode::Delete => input.delete(),
+            KeyCode::Left => input.cursor = input.cursor.saturating_sub(1),
+            KeyCode::Right => input.cursor = (input.cursor + 1).min(input.chars.len()),
+            KeyCode::Home => input.cursor = 0,
+            KeyCode::End => input.cursor = input.chars.len(),
+            KeyCode::Char('u') if ctrl => {
+                input.chars.clear();
+                input.cursor = 0;
+            }
+            KeyCode::Char(ch) if !ctrl => input.insert(ch),
+            _ => {}
+        }
+    }
+
+    fn key_help(&mut self, key: KeyEvent) {
+        let Modal::Help { scroll } = &mut self.modal else { return };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::F(1) => self.modal = Modal::None,
+            KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
+            KeyCode::PageUp => *scroll = scroll.saturating_sub(6),
+            KeyCode::PageDown => *scroll = scroll.saturating_add(6),
+            _ => {}
+        }
+    }
+
+    pub fn on_paste(&mut self, text: &str) {
+        if let Modal::Input(input) = &mut self.modal {
+            for ch in text.chars().filter(|ch| *ch != '\n' && *ch != '\r') {
+                input.insert(ch);
+            }
+        }
+    }
+}
