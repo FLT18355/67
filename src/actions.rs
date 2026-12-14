@@ -173,6 +173,7 @@ impl App {
         pane.path = path;
         pane.selected.clear();
         pane.cursor = 0;
+        pane.offset = 0;
         self.refresh(index);
         self.active = index;
     }
@@ -187,6 +188,7 @@ impl App {
         let pane = &mut self.panes[index];
         pane.path = parent.to_path_buf();
         pane.selected.clear();
+        pane.offset = 0;
         self.refresh(index);
         if let Some(pos) = self.panes[index].entries.iter().position(|e| e.path == old) {
             self.panes[index].set_cursor(pos);

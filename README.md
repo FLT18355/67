@@ -2,7 +2,7 @@
 
 双窗格终端文件管理器，为键盘、鼠标和触屏操作设计。
 
-[![Version](https://img.shields.io/badge/version-v0.0.0.a2-cba6f7?style=flat-square)](https://github.com/FLT18355/67)
+[![Version](https://img.shields.io/badge/version-v0.0.0.a2o1-cba6f7?style=flat-square)](https://github.com/FLT18355/67)
 [![Rust](https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![ratatui](https://img.shields.io/badge/UI-ratatui-89b4fa?style=flat-square)](https://ratatui.rs/)
 [![Platform](https://img.shields.io/badge/platform-Linux-a6e3a1?style=flat-square)]()
@@ -36,6 +36,13 @@
 - **全屏设置**：左侧选择设置分类，右侧调整选项；修改立即生效并自动保存。
 - **TOML 配置**：主题、排序、隐藏文件、元信息列、删除确认均可持久化。
 - **Nerd Font 图标**：为常见编程语言、文档、媒体、压缩包、配置文件及特殊目录提供独立图标。
+
+## 性能
+
+- 文件列表只构造当前可见的行，滚动和重绘开销不随目录项总数增长。
+- 默认按名称排序时延迟加载文件尺寸与时间；进入大目录不需要等待所有文件的 `stat`。
+- 目录读取避免重复 `stat`，排序使用缓存键，减少比较期间的字符串分配。
+- 压缩工具检测结果会缓存，鼠标与滚轮事件会合并成批次处理，减少重复重绘。
 
 ## 安装
 
@@ -162,6 +169,6 @@ cargo build --release
 
 ## 版本
 
-当前版本：`v0.0.0.a2`
+当前版本：`v0.0.0.a2o1`
 
-这是第一个公开版本，重点完成了双窗格交互、悬浮菜单、文件详情、批量新建、常用压缩格式以及全屏设置界面。
+这是第一个公开版本的性能修订。双窗格交互、悬浮菜单、文件详情、批量新建、常用压缩格式与全屏设置界面均已稳定；本次更新重点优化了大目录下的滚动和重绘开销。

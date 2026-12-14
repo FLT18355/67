@@ -2,13 +2,12 @@
 use crate::fsx::{self, Entry, SortMode};
 use crate::theme::{self, Theme};
 use ratatui::layout::Rect;
-use ratatui::widgets::TableState;
 use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "v0.0.0.a2";
+pub const VERSION: &str = "v0.0.0.a2o1";
 pub const BRAND: &str = "67";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,7 +83,7 @@ pub struct Pane {
     pub cursor: usize,
     pub selected: BTreeSet<PathBuf>,
     pub error: Option<String>,
-    pub state: TableState,
+    pub offset: usize,
 }
 
 impl Pane {
@@ -95,7 +94,7 @@ impl Pane {
             cursor: 0,
             selected: BTreeSet::new(),
             error: None,
-            state: TableState::default(),
+            offset: 0,
         }
     }
 
@@ -120,7 +119,6 @@ impl Pane {
 
     pub fn set_cursor(&mut self, index: usize) {
         self.cursor = index.min(self.entries.len().saturating_sub(1));
-        self.state.select(if self.entries.is_empty() { None } else { Some(self.cursor) });
     }
 
     pub fn cursor_by(&mut self, delta: isize) {

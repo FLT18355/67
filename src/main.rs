@@ -18,7 +18,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyEventKind,
+    Event, KeyEventKind, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
@@ -124,21 +124,35 @@ fn run(left: PathBuf, right: PathBuf) -> io::Result<()> {
             break;
         }
         if event::poll(Duration::from_millis(200))? {
-            match event::read()? {
-                Event::Key(key) if key.kind != KeyEventKind::Release => {
-                    app.on_key(key);
-                    dirty = true;
+            let mut batch = 0;
+            loop {
+                match event::read()? {
+                    Event::Key(key) if key.kind != KeyEventKind::Release => {
+                        app.on_key(key);
+                        dirty = true;
+                    }
+                    Event::Mouse(mouse)
+                        if matches!(
+                            mouse.kind,
+                            MouseEventKind::Down(_)
+                                | MouseEventKind::ScrollUp
+                                | MouseEventKind::ScrollDown
+                        ) =>
+                    {
+                        app.on_mouse(mouse);
+                        dirty = true;
+                    }
+                    Event::Paste(text) => {
+                        app.on_paste(&text);
+                        dirty = true;
+                    }
+                    Event::Resize(_, _) => dirty = true,
+                    _ => {}
                 }
-                Event::Mouse(mouse) => {
-                    app.on_mouse(mouse);
-                    dirty = true;
+                batch += 1;
+                if app.quit || batch >= 64 || !event::poll(Duration::ZERO)? {
+                    break;
                 }
-                Event::Paste(text) => {
-                    app.on_paste(&text);
-                    dirty = true;
-                }
-                Event::Resize(_, _) => dirty = true,
-                _ => {}
             }
         }
         if let Some(path) = app.editor.take() {

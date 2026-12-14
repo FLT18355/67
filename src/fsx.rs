@@ -1,4 +1,5 @@
 // 文件世界的小工具箱喵~ 读取、搬运、称重都归这里管
+use std::cmp::Reverse;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -191,6 +192,28 @@ pub struct Entry {
     pub size: u64,
     pub modified: Option<SystemTime>,
     pub kind: Kind,
+    pub meta_loaded: bool,
+}
+
+impl Entry {
+    pub fn load_meta(&mut self) {
+        if self.meta_loaded {
+            return;
+        }
+        self.meta_loaded = true;
+        let Ok(link_meta) = fs::symlink_metadata(&self.path) else { return };
+        let target_meta = if self.is_symlink { fs::metadata(&self.path).ok() } else { None };
+        let meta = target_meta.as_ref().unwrap_or(&link_meta);
+        self.is_dir = meta.is_dir();
+        if self.is_symlink && target_meta.is_some() {
+            self.size = link_meta.len();
+            self.modified = link_meta.modified().ok();
+        } else {
+            self.size = meta.len();
+            self.modified = meta.modified().ok();
+        }
+        self.kind = classify(&self.path, self.is_dir, self.is_symlink, Some(meta));
+    }
 }
 
 pub fn read_entries(
@@ -199,6 +222,7 @@ pub fn read_entries(
     dirs_first: bool,
     sort: SortMode,
 ) -> io::Result<Vec<Entry>> {
+    let eager_meta = matches!(sort, SortMode::Size | SortMode::Modified);
     let mut out = Vec::new();
     for item in fs::read_dir(dir)? {
         let Ok(item) = item else { continue };
@@ -208,31 +232,30 @@ pub fn read_entries(
         }
         let name = clean(&raw_name);
         let path = item.path();
-        let Ok(link_meta) = fs::symlink_metadata(&path) else { continue };
-        let is_symlink = link_meta.file_type().is_symlink();
-        let (is_dir, size, modified, meta) = match fs::metadata(&path) {
-            Ok(meta) if !is_symlink => {
-                (meta.is_dir(), meta.len(), meta.modified().ok(), Some(meta))
-            }
-            Ok(meta) => (meta.is_dir(), link_meta.len(), link_meta.modified().ok(), Some(meta)),
-            Err(_) => (false, link_meta.len(), link_meta.modified().ok(), None),
-        };
-        let kind = classify(&path, is_dir, is_symlink, meta.as_ref());
-        out.push(Entry { path, name, is_dir, is_symlink, size, modified, kind });
+        let Ok(file_type) = item.file_type() else { continue };
+        let is_symlink = file_type.is_symlink();
+        let is_dir = file_type.is_dir();
+        let kind = classify(&path, is_dir, is_symlink, None);
+        let mut entry = Entry { path, name, is_dir, is_symlink, size: 0, modified: None, kind, meta_loaded: false };
+        if eager_meta || is_symlink {
+            entry.load_meta();
+        }
+        out.push(entry);
     }
 
-    out.sort_by(|a, b| {
-        if dirs_first && a.is_dir != b.is_dir {
-            return b.is_dir.cmp(&a.is_dir);
+    let rank = |entry: &Entry| u8::from(!(dirs_first && entry.is_dir));
+    match sort {
+        SortMode::Name => out.sort_by_cached_key(|entry| (rank(entry), entry.name.to_lowercase())),
+        SortMode::NameDesc => {
+            out.sort_by_cached_key(|entry| (rank(entry), Reverse(entry.name.to_lowercase())))
         }
-        let by_name = || a.name.to_lowercase().cmp(&b.name.to_lowercase());
-        match sort {
-            SortMode::Name => by_name(),
-            SortMode::NameDesc => by_name().reverse(),
-            SortMode::Size => b.size.cmp(&a.size).then_with(by_name),
-            SortMode::Modified => b.modified.cmp(&a.modified).then_with(by_name),
-        }
-    });
+        SortMode::Size => out.sort_by_cached_key(|entry| {
+            (rank(entry), Reverse(entry.size), entry.name.to_lowercase())
+        }),
+        SortMode::Modified => out.sort_by_cached_key(|entry| {
+            (rank(entry), Reverse(entry.modified), entry.name.to_lowercase())
+        }),
+    }
     Ok(out)
 }
 

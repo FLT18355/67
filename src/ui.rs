@@ -151,7 +151,7 @@ fn draw_pane(
     }
 
     if pane.entries.is_empty() {
-        pane.state.select(None);
+        pane.offset = 0;
         if interactive && list.height > 0 {
             let (glyph, color) = if pane.error.is_some() { ("\u{f071}", theme.red) } else { ("\u{f07b}", theme.overlay) };
             let body = pane.error.clone().unwrap_or_else(|| "这里空空的喵~".into());
@@ -171,12 +171,22 @@ fn draw_pane(
         return;
     }
 
-    let cursor_row = pane.cursor;
-    let Pane { entries, selected, state, .. } = pane;
-    let mut rows = Vec::with_capacity(entries.len());
-    for (row_index, entry) in entries.iter().enumerate() {
+    let len = pane.entries.len();
+    let cursor_row = pane.cursor.min(len - 1);
+    let view_height = list.height as usize;
+    let offset = visible_offset(cursor_row, pane.offset, len, view_height);
+    pane.offset = offset;
+    let end = (offset + view_height).min(len);
+    let Pane { entries, selected, .. } = pane;
+    for entry in &mut entries[offset..end] {
+        entry.load_meta();
+    }
+    let mut rows = Vec::with_capacity(end.saturating_sub(offset));
+    for row_index in offset..end {
+        let entry = &entries[row_index];
         let marked = selected.contains(&entry.path);
-        let bar = if row_index == cursor_row { "\u{258c}" } else { " " };
+        let selected_row = row_index == cursor_row;
+        let bar = if selected_row { "\u{258c}" } else { " " };
         let mut name = vec![
             Span::styled(if marked { "\u{f111} " } else { "  " }, Style::new().fg(theme.accent)),
             Span::styled(fsx::glyph(entry.kind), Style::new().fg(file_color(entry.kind, theme))),
@@ -206,23 +216,34 @@ fn draw_pane(
         if show_age {
             cells.push(Cell::from(Line::from(Span::styled(fsx::age(entry.modified), Style::new().fg(theme.overlay))).right_aligned()));
         }
-        rows.push(Row::new(cells));
+        let row = Row::new(cells);
+        rows.push(if selected_row { row.style(Style::new().bg(theme.surface0)) } else { row });
     }
     let table = Table::new(rows, constraints)
         .style(Style::new().bg(theme.base))
-        .column_spacing(1)
-        .row_highlight_style(Style::new().bg(theme.surface0));
-    state.select(Some(cursor_row.min(entries.len() - 1)));
-    f.render_stateful_widget(table, list, state);
+        .column_spacing(1);
+    f.render_widget(table, list);
 
     if interactive {
-        let offset = state.offset();
-        let visible = (list.height as usize).min(entries.len().saturating_sub(offset));
-        for row in 0..visible {
+        for row in 0..end.saturating_sub(offset) {
             let rect = Rect::new(list.x, list.y + row as u16, list.width, 1);
             hits.push((rect, Hit::Row(index, offset + row)));
         }
     }
+}
+
+fn visible_offset(cursor: usize, current: usize, total: usize, height: usize) -> usize {
+    if total == 0 || height == 0 {
+        return 0;
+    }
+    let max_offset = total.saturating_sub(height);
+    let mut offset = current.min(max_offset);
+    if cursor < offset {
+        offset = cursor;
+    } else if cursor >= offset + height {
+        offset = (cursor + 1 - height).min(max_offset);
+    }
+    offset
 }
 
 fn draw_gap(f: &mut Frame, area: Rect, theme: Theme) {

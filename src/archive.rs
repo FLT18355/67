@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CompressFormat {
@@ -44,11 +45,30 @@ impl CompressFormat {
     }
 
     pub fn available(self) -> bool {
+        static CACHE: LazyLock<[bool; 7]> = LazyLock::new(|| {
+            let tar = tool_exists("tar");
+            [
+                tar,
+                tar,
+                tar,
+                tar && tool_exists("zstd"),
+                tar,
+                tool_exists("zip"),
+                tool_exists("7z") || tool_exists("7zz"),
+            ]
+        });
+        CACHE[self.index()]
+    }
+
+    fn index(self) -> usize {
         match self {
-            Self::Zip => tool_exists("zip"),
-            Self::SevenZ => tool_exists("7z") || tool_exists("7zz"),
-            Self::TarZst => tool_exists("tar") && tool_exists("zstd"),
-            _ => tool_exists("tar"),
+            Self::TarGz => 0,
+            Self::TarXz => 1,
+            Self::TarBz2 => 2,
+            Self::TarZst => 3,
+            Self::Tar => 4,
+            Self::Zip => 5,
+            Self::SevenZ => 6,
         }
     }
 
