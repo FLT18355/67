@@ -5,7 +5,7 @@
 [![Version](https://img.shields.io/badge/version-v0.0.0.a2-cba6f7?style=flat-square)](https://github.com/FLT18355/67)
 [![Rust](https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![ratatui](https://img.shields.io/badge/UI-ratatui-89b4fa?style=flat-square)](https://ratatui.rs/)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-a6e3a1?style=flat-square)]()
+[![Platform](https://img.shields.io/badge/platform-Linux-a6e3a1?style=flat-square)]()
 
 67 是一个用 Rust 和 ratatui 编写的终端文件管理器。它把两个目录并排放在同一个界面中，左侧和右侧可以独立浏览、选择和操作文件。界面使用 Catppuccin 配色与 Nerd Font 图标，同时支持键盘、鼠标和触屏输入。
 
@@ -39,7 +39,7 @@
 
 ## 安装
 
-需要 Rust 2024 edition 工具链，以及支持 Nerd Font 的终端字体。
+需要 Linux、Rust 2024 edition 工具链，以及支持 Nerd Font 的终端字体。
 
 ```bash
 git clone https://github.com/FLT18355/67.git
