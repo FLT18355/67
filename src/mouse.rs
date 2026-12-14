@@ -12,7 +12,7 @@ impl App {
                 let hit = self.hits.iter().rev().find(|(rect, _)| rect.contains(pos)).map(|(_, hit)| *hit);
                 if let Some(hit) = hit {
                     self.on_hit(hit);
-                } else if matches!(self.modal, Modal::Menu(_) | Modal::Help { .. }) {
+                } else if matches!(self.modal, Modal::Menu(_) | Modal::Help { .. } | Modal::Info(_)) {
                     self.modal = Modal::None;
                 } else if matches!(self.modal, Modal::None) {
                     if let Some(index) = self.pane_areas.iter().position(|rect| rect.contains(pos)) {
@@ -91,7 +91,7 @@ impl App {
                 self.panes[pane].set_cursor(row);
                 let now = Instant::now();
                 let double = self.click.is_some_and(|(then, p, r)| {
-                    p == pane && r == row && now.duration_since(then) < Duration::from_millis(450)
+                    p == pane && r == row && now.duration_since(then) < Duration::from_millis(650)
                 });
                 if double {
                     self.click = None;

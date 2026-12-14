@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "v0.0.0.a1";
+pub const VERSION: &str = "v0.0.0.a2";
 pub const BRAND: &str = "67";
 
 #[derive(Clone, Copy, PartialEq, Eq)]

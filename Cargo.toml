@@ -1,6 +1,6 @@
 [package]
 name = "six-seven"
-version = "0.0.0-a1"
+version = "0.0.0-a2"
 edition = "2024"
 
 [[bin]]

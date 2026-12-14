@@ -110,7 +110,8 @@ fn draw_pane(
     if inner.width < 3 || inner.height < 2 {
         return;
     }
-    let list = inner;
+    let parent_area = Rect::new(inner.x, inner.y, inner.width, 1);
+    let list = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
     let width = list.width;
     let show_age = show_meta && width >= 42;
     let show_size = show_meta && width >= 28;
@@ -139,26 +140,23 @@ fn draw_pane(
         Row::new(cells)
     };
 
+    f.render_widget(
+        Table::new(vec![parent_cells(theme)], constraints.clone())
+            .style(Style::new().bg(theme.base))
+            .column_spacing(1),
+        parent_area,
+    );
+    if interactive {
+        hits.push((parent_area, Hit::Parent(index)));
+    }
+
     if pane.entries.is_empty() {
         pane.state.select(None);
-        let height = 1.min(list.height);
-        if height > 0 {
-            f.render_widget(
-                Table::new(vec![parent_cells(theme)], constraints.clone())
-                    .style(Style::new().bg(theme.base))
-                    .column_spacing(1),
-                Rect::new(list.x, list.y, list.width, height),
-            );
-            if interactive {
-                hits.push((Rect::new(list.x, list.y, list.width, 1), Hit::Parent(index)));
-            }
-        }
-        let body_area = Rect::new(list.x, list.y + height, list.width, list.height.saturating_sub(height));
-        if interactive && body_area.height > 0 {
+        if interactive && list.height > 0 {
             let (glyph, color) = if pane.error.is_some() { ("\u{f071}", theme.red) } else { ("\u{f07b}", theme.overlay) };
             let body = pane.error.clone().unwrap_or_else(|| "这里空空的喵~".into());
             let mid = Layout::vertical([Constraint::Fill(1), Constraint::Length(2), Constraint::Fill(1)])
-                .split(body_area)[1];
+                .split(list)[1];
             f.render_widget(
                 Paragraph::new(vec![
                     Line::from(Span::styled(format!("{glyph}  {body}"), Style::new().fg(color))),
@@ -175,8 +173,7 @@ fn draw_pane(
 
     let cursor_row = pane.cursor;
     let Pane { entries, selected, state, .. } = pane;
-    let mut rows = Vec::with_capacity(entries.len() + 1);
-    rows.push(parent_cells(theme));
+    let mut rows = Vec::with_capacity(entries.len());
     for (row_index, entry) in entries.iter().enumerate() {
         let marked = selected.contains(&entry.path);
         let bar = if row_index == cursor_row { "\u{258c}" } else { " " };
@@ -215,21 +212,15 @@ fn draw_pane(
         .style(Style::new().bg(theme.base))
         .column_spacing(1)
         .row_highlight_style(Style::new().bg(theme.surface0));
-    state.select(Some(cursor_row.min(entries.len() - 1) + 1));
+    state.select(Some(cursor_row.min(entries.len() - 1)));
     f.render_stateful_widget(table, list, state);
 
     if interactive {
         let offset = state.offset();
-        let total = entries.len() + 1;
-        let visible = (list.height as usize).min(total.saturating_sub(offset));
+        let visible = (list.height as usize).min(entries.len().saturating_sub(offset));
         for row in 0..visible {
-            let table_row = offset + row;
             let rect = Rect::new(list.x, list.y + row as u16, list.width, 1);
-            if table_row == 0 {
-                hits.push((rect, Hit::Parent(index)));
-            } else {
-                hits.push((rect, Hit::Row(index, table_row - 1)));
-            }
+            hits.push((rect, Hit::Row(index, offset + row)));
         }
     }
 }
@@ -370,20 +361,27 @@ pub(crate) fn fit_path(path: &str, max_width: u16) -> String {
 pub(crate) fn file_color(kind: Kind, theme: Theme) -> Color {
     match kind {
         Kind::Dir => theme.blue,
-        Kind::Link => theme.teal,
-        Kind::Rust => theme.peach,
+        Kind::DirConfig | Kind::Config | Kind::License | Kind::Env | Kind::Key => theme.yellow,
+        Kind::DirGit | Kind::Git | Kind::Rust | Kind::Make | Kind::Package | Kind::Presentation => theme.peach,
+        Kind::DirKey => theme.yellow,
+        Kind::DirDownload | Kind::DirMusic | Kind::DirNode | Kind::Audio | Kind::Shell | Kind::Exec => theme.green,
+        Kind::DirDocument | Kind::DirDesktop | Kind::Typescript | Kind::Css | Kind::Document | Kind::Markdown => {
+            theme.blue
+        }
+        Kind::DirImage | Kind::Image | Kind::Font | Kind::DirHome => theme.accent2,
+        Kind::DirVideo | Kind::Video => theme.accent,
+        Kind::DirBuild | Kind::Cpp | Kind::Html => theme.peach,
+        Kind::DirSource | Kind::Link | Kind::Go | Kind::Database | Kind::Sql | Kind::Disk => theme.teal,
+        Kind::DirArchive | Kind::Archive => theme.yellow,
+        Kind::DirTemp | Kind::Lock | Kind::Log | Kind::Binary => theme.overlay,
         Kind::Source => theme.green,
-        Kind::Config => theme.yellow,
-        Kind::Image => theme.accent2,
-        Kind::Video => theme.accent,
-        Kind::Audio => theme.green,
-        Kind::Archive => theme.yellow,
-        Kind::Pdf => theme.red,
-        Kind::Text => theme.subtext,
-        Kind::Lock => theme.overlay,
-        Kind::Git => theme.peach,
-        Kind::Exec => theme.green,
-        Kind::Generic => theme.subtext,
+        Kind::Python | Kind::Javascript => theme.yellow,
+        Kind::Java | Kind::Ruby | Kind::Cert | Kind::Pdf => theme.red,
+        Kind::Php => theme.accent,
+        Kind::Lua | Kind::C => theme.blue,
+        Kind::Docker | Kind::CMake => theme.blue,
+        Kind::Spreadsheet | Kind::Csv => theme.green,
+        Kind::Text | Kind::Generic => theme.subtext,
     }
 }
 
@@ -406,8 +404,8 @@ pub(crate) fn shadow(f: &mut Frame, target: Rect, bounds: Rect, theme: Theme) {
 pub(crate) fn dialog_block(title: &str, theme: Theme, accent: Color) -> Block<'static> {
     Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(accent))
-        .style(Style::new().bg(theme.surface0).fg(theme.text))
+        .border_style(Style::new().fg(theme.surface1))
+        .style(Style::new().bg(theme.base).fg(theme.text))
         .title_top(popup_title(title, theme, accent))
 }
 
@@ -415,7 +413,7 @@ pub(crate) fn popup_title(text: &str, theme: Theme, accent: Color) -> Line<'stat
     Line::from(vec![
         Span::raw(" "),
         Span::styled("\u{f005} ", Style::new().fg(accent)),
-        Span::styled(text.to_string(), Style::new().fg(theme.text).add_modifier(Modifier::BOLD)),
+        Span::styled(text.to_string(), Style::new().fg(theme.subtext).add_modifier(Modifier::BOLD)),
         Span::raw(" "),
     ])
 }

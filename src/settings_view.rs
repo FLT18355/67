@@ -110,7 +110,7 @@ fn draw_sidebar(
     theme: Theme,
     hits: &mut Vec<(Rect, Hit)>,
 ) {
-    let border = if modal.focus == SettingsFocus::Categories { theme.accent } else { theme.surface1 };
+    let border = if modal.focus == SettingsFocus::Categories { theme.surface2 } else { theme.surface1 };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(border))
@@ -191,7 +191,7 @@ fn draw_panel(
     hits: &mut Vec<(Rect, Hit)>,
 ) {
     let category = &CATEGORIES[modal.category];
-    let border = if modal.focus == SettingsFocus::Options { theme.accent } else { theme.surface1 };
+    let border = if modal.focus == SettingsFocus::Options { theme.surface2 } else { theme.surface1 };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(border))

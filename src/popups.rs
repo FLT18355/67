@@ -34,7 +34,7 @@ pub fn draw_info(
     if let Some(err) = &modal.error {
         f.render_widget(
             Paragraph::new(Span::styled(format!("  {err}"), Style::new().fg(theme.red)))
-                .style(Style::new().bg(theme.surface0)),
+                .style(Style::new().bg(theme.base)),
             inner,
         );
         return;
@@ -42,19 +42,15 @@ pub fn draw_info(
     let Some(info) = &modal.info else { return };
 
     let hero = Rect::new(inner.x, inner.y, inner.width, 3.min(inner.height));
-    f.render_widget(Block::new().style(Style::new().bg(theme.base)), hero);
-    let icon = if info.is_dir {
-        "\u{f07b}"
-    } else if info.is_symlink {
-        "\u{f0c1}"
-    } else {
-        "\u{f15b}"
-    };
+    f.render_widget(Block::new().style(Style::new().bg(theme.mantle)), hero);
     f.render_widget(
         Paragraph::new(vec![
             Line::from(vec![
                 Span::raw(" "),
-                Span::styled(format!("{icon}  "), Style::new().fg(theme.blue).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    format!("{}  ", fsx::glyph(info.icon_kind)),
+                    Style::new().fg(crate::ui::file_color(info.icon_kind, theme)).add_modifier(Modifier::BOLD),
+                ),
                 Span::styled(info.name.clone(), Style::new().fg(theme.text).add_modifier(Modifier::BOLD)),
             ]),
             Line::from(vec![
@@ -65,7 +61,7 @@ pub fn draw_info(
                 ),
             ]),
         ])
-        .style(Style::new().bg(theme.base)),
+        .style(Style::new().bg(theme.mantle)),
         hero,
     );
 
@@ -118,17 +114,18 @@ pub fn draw_info(
     );
     f.render_widget(
         Paragraph::new(lines)
-            .style(Style::new().bg(theme.surface0))
+            .style(Style::new().bg(theme.base))
             .scroll((modal.scroll, 0)),
         body,
     );
-    let close_text = " Esc 关闭 ";
-    let close_width = Line::from(close_text).width() as u16;
-    let close = Rect::new(inner.right().saturating_sub(close_width), inner.bottom() - 1, close_width, 1);
+    let close = Rect::new(inner.right().saturating_sub(11), inner.bottom() - 1, 11, 1);
     f.render_widget(
-        Paragraph::new(close_text)
-            .alignment(Alignment::Center)
-            .style(Style::new().bg(theme.surface1).fg(theme.subtext).add_modifier(Modifier::BOLD)),
+        Paragraph::new(Line::from(vec![
+            Span::styled(" Esc ", Style::new().fg(theme.base).bg(theme.accent).add_modifier(Modifier::BOLD)),
+            Span::styled(" 关闭 ", Style::new().fg(theme.subtext)),
+        ]))
+        .alignment(Alignment::Center)
+        .style(Style::new().bg(theme.base)),
         close,
     );
     hits.push((close, Hit::InfoClose));
@@ -172,7 +169,7 @@ pub fn draw_compress(
     let foot = Line::from(" Enter 开始 · ↑↓ 换格式 · Esc 取消 ")
         .alignment(Alignment::Right)
         .style(Style::new().fg(theme.overlay));
-    let block = dialog_block(&title, theme, theme.yellow).title_bottom(foot);
+    let block = dialog_block(&title, theme, theme.accent2).title_bottom(foot);
     let inner = block.inner(rect);
     f.render_widget(block, rect);
     if inner.height < 12 || inner.width < 30 {
@@ -191,12 +188,12 @@ pub fn draw_compress(
     ]);
     f.render_widget(
         Paragraph::new(vec![base_line, source_line, Line::from("")])
-            .style(Style::new().bg(theme.surface0)),
+            .style(Style::new().bg(theme.mantle)),
         Rect::new(inner.x, inner.y, inner.width, 3.min(inner.height)),
     );
     f.render_widget(
         Paragraph::new(Span::styled("  压缩包名称", Style::new().fg(theme.overlay)))
-            .style(Style::new().bg(theme.surface0)),
+            .style(Style::new().bg(theme.base)),
         Rect::new(inner.x, inner.y + 3, inner.width, 1),
     );
     f.render_widget(
@@ -205,10 +202,10 @@ pub fn draw_compress(
             Span::styled("输出：", Style::new().fg(theme.overlay)),
             Span::styled(
                 archive::filename(&dialog.chars.iter().collect::<String>(), dialog.format),
-                Style::new().fg(theme.green).add_modifier(Modifier::BOLD),
+                Style::new().fg(theme.accent2).add_modifier(Modifier::BOLD),
             ),
         ]))
-        .style(Style::new().bg(theme.surface0)),
+        .style(Style::new().bg(theme.base)),
         Rect::new(inner.x, inner.y + 7, inner.width, 1),
     );
     f.render_widget(
@@ -217,15 +214,15 @@ pub fn draw_compress(
             Span::styled("✦ 格式 ", Style::new().fg(theme.accent2).add_modifier(Modifier::BOLD)),
             Span::styled("用 ↑↓ 切换，选中的格式会显示在名字后面", Style::new().fg(theme.overlay)),
         ]))
-        .style(Style::new().bg(theme.surface0)),
+        .style(Style::new().bg(theme.base)),
         Rect::new(inner.x, inner.y + 9, inner.width, 1),
     );
 
     let field = Rect::new(inner.x + 1, inner.y + 4, inner.width.saturating_sub(2), 3);
     let field_block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme.yellow))
-        .style(Style::new().bg(theme.base));
+        .border_style(Style::new().fg(theme.surface2))
+        .style(Style::new().bg(theme.mantle));
     let field_inner = field_block.inner(field);
     f.render_widget(field_block, field);
     let before: String = dialog.chars[..dialog.cursor.min(dialog.chars.len())].iter().collect();
@@ -235,12 +232,12 @@ pub fn draw_compress(
         .collect();
     let mut spans = vec![Span::styled(before, Style::new().fg(theme.text))];
     match at {
-        Some(ch) => spans.push(Span::styled(ch.to_string(), Style::new().bg(theme.yellow).fg(theme.base))),
-        None => spans.push(Span::styled(" ", Style::new().bg(theme.yellow).fg(theme.base))),
+        Some(ch) => spans.push(Span::styled(ch.to_string(), Style::new().bg(theme.accent).fg(theme.base))),
+        None => spans.push(Span::styled(" ", Style::new().bg(theme.accent).fg(theme.base))),
     }
     spans.push(Span::styled(after, Style::new().fg(theme.text)));
     f.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::new().bg(theme.base)),
+        Paragraph::new(Line::from(spans)).style(Style::new().bg(theme.mantle)),
         Rect::new(field_inner.x, field_inner.y, field_inner.width, 1),
     );
 
@@ -255,16 +252,16 @@ pub fn draw_compress(
         let selected = *format == dialog.format;
         let available = format.available();
         let bg = if selected {
-            theme.yellow
+            theme.accent
         } else if available {
-            theme.surface1
-        } else {
             theme.surface0
+        } else {
+            theme.base
         };
         let fg = if selected {
             theme.base
         } else if available {
-            theme.text
+            theme.subtext
         } else {
             theme.overlay
         };
@@ -285,7 +282,7 @@ pub fn draw_compress(
     );
     f.render_widget(
         Paragraph::new(Span::styled(format!("  {hint}"), Style::new().fg(theme.overlay)))
-            .style(Style::new().bg(theme.surface0)),
+            .style(Style::new().bg(theme.base)),
         Rect::new(inner.x, inner.y + 11, inner.width, 1),
     );
 
@@ -295,7 +292,7 @@ pub fn draw_compress(
                 Span::styled("  \u{f071} ", Style::new().fg(theme.red)),
                 Span::styled(fsx::clean(err), Style::new().fg(theme.red)),
             ]))
-            .style(Style::new().bg(theme.surface0)),
+            .style(Style::new().bg(theme.base)),
             Rect::new(inner.x, inner.bottom().saturating_sub(2), inner.width, 1),
         );
     }
@@ -310,13 +307,13 @@ pub fn draw_compress(
         f.render_widget(
             Paragraph::new(start)
                 .alignment(Alignment::Center)
-                .style(Style::new().bg(theme.yellow).fg(theme.base).add_modifier(Modifier::BOLD)),
+                .style(Style::new().bg(theme.accent).fg(theme.base).add_modifier(Modifier::BOLD)),
             start_rect,
         );
         f.render_widget(
             Paragraph::new(cancel)
                 .alignment(Alignment::Center)
-                .style(Style::new().bg(theme.surface1).fg(theme.subtext)),
+                .style(Style::new().bg(theme.surface0).fg(theme.subtext)),
             cancel_rect,
         );
         hits.push((start_rect, Hit::CompressStart));

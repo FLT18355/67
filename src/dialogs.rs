@@ -51,7 +51,7 @@ pub fn draw_confirm(
             Style::new().fg(theme.overlay),
         )));
     }
-    f.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.surface0)), text_area);
+    f.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.base)), text_area);
 
     let no = "  取消 (n)  ";
     let yes = "  删除 (y)  ";
@@ -77,7 +77,7 @@ fn draw_choice(
     hits: &mut Vec<(Rect, Hit)>,
     hit: Hit,
 ) {
-    let (bg, fg) = if active { (accent, theme.base) } else { (theme.surface1, theme.subtext) };
+    let (bg, fg) = if active { (accent, theme.base) } else { (theme.surface0, theme.subtext) };
     f.render_widget(
         Paragraph::new(label)
             .alignment(Alignment::Center)
@@ -138,7 +138,7 @@ pub fn draw_conflict(
     let intro_height = choices_top.saturating_sub(inner.y).min(lines.len() as u16);
     f.render_widget(
         Paragraph::new(lines.into_iter().take(intro_height as usize).collect::<Vec<_>>())
-            .style(Style::new().bg(theme.surface0)),
+            .style(Style::new().bg(theme.base)),
         Rect::new(inner.x, inner.y, inner.width, intro_height),
     );
 
@@ -149,12 +149,12 @@ pub fn draw_conflict(
         }
         let row = Rect::new(inner.x + 1, y, inner.width.saturating_sub(2), 1);
         let selected = index == conflict.cursor;
-        let bg = if selected { theme.accent } else { theme.surface0 };
-        let fg = if selected { theme.base } else { theme.text };
+        let bg = if selected { theme.surface0 } else { theme.base };
+        let fg = if selected { theme.accent } else { theme.text };
         f.render_widget(Block::new().style(Style::new().bg(bg)), row);
         f.render_widget(
             Paragraph::new(Span::styled(
-                format!("  {label}"),
+                if selected { format!("▌ {label}") } else { format!("  {label}") },
                 Style::new().fg(fg).add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() }),
             ))
             .style(Style::new().bg(bg)),
@@ -163,7 +163,7 @@ pub fn draw_conflict(
         f.render_widget(
             Paragraph::new(*key)
                 .alignment(Alignment::Right)
-                .style(Style::new().fg(if selected { theme.base } else { theme.overlay }).bg(bg)),
+                .style(Style::new().fg(if selected { theme.accent2 } else { theme.overlay }).bg(bg)),
             Rect::new(row.right().saturating_sub(4), row.y, 3, 1),
         );
         hits.push((row, Hit::Conflict(index)));
@@ -210,7 +210,7 @@ pub fn draw_input(
             f.render_widget(
                 Paragraph::new(text).style(
                     Style::new()
-                        .bg(if selected { theme.green } else { theme.surface1 })
+                        .bg(if selected { theme.accent } else { theme.surface0 })
                         .fg(if selected { theme.base } else { theme.subtext })
                         .add_modifier(Modifier::BOLD),
                 ),
@@ -224,7 +224,7 @@ pub fn draw_input(
                 format!("  一次可以写多个名字，用逗号隔开 · 将创建{}", if dir { "文件夹" } else { "文件" }),
                 Style::new().fg(theme.overlay),
             ))
-            .style(Style::new().bg(theme.surface0)),
+            .style(Style::new().bg(theme.base)),
             Rect::new(x.saturating_sub(1), y, inner.right().saturating_sub(x), 1),
         );
         y += 2;
@@ -235,7 +235,7 @@ pub fn draw_input(
             format!("  {}", input.label),
             Style::new().fg(theme.subtext),
         ))
-        .style(Style::new().bg(theme.surface0)),
+        .style(Style::new().bg(theme.base)),
         Rect::new(inner.x, y, inner.width, 1),
     );
     y += 2;
@@ -243,8 +243,8 @@ pub fn draw_input(
     let field = Rect::new(inner.x + 1, y, inner.width.saturating_sub(2), 3);
     let field_block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme.accent2))
-        .style(Style::new().bg(theme.base));
+        .border_style(Style::new().fg(theme.surface2))
+        .style(Style::new().bg(theme.mantle));
     let field_inner = field_block.inner(field);
     f.render_widget(field_block, field);
     let before: String = input.chars[..input.cursor.min(input.chars.len())].iter().collect();
@@ -261,7 +261,7 @@ pub fn draw_input(
     }
     spans.push(Span::styled(after, text_style));
     f.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::new().bg(theme.base)),
+        Paragraph::new(Line::from(spans)).style(Style::new().bg(theme.mantle)),
         field_inner,
     );
     y += 4;
@@ -286,7 +286,7 @@ pub fn draw_input(
                 };
                 f.render_widget(
                     Paragraph::new(Span::styled(preview, Style::new().fg(theme.accent2)))
-                        .style(Style::new().bg(theme.surface0)),
+                        .style(Style::new().bg(theme.base)),
                     Rect::new(inner.x, y, inner.width, 1),
                 );
             }
@@ -296,7 +296,7 @@ pub fn draw_input(
             if inner.height >= 6 {
                 f.render_widget(
                     Paragraph::new(Span::styled(format!("  原来：{old}"), Style::new().fg(theme.overlay)))
-                        .style(Style::new().bg(theme.surface0)),
+                        .style(Style::new().bg(theme.base)),
                     Rect::new(inner.x, inner.bottom() - 2, inner.width, 1),
                 );
             }
@@ -314,13 +314,13 @@ pub fn draw_input(
         f.render_widget(
             Paragraph::new(confirm_text)
                 .alignment(Alignment::Center)
-                .style(Style::new().bg(theme.green).fg(theme.base).add_modifier(Modifier::BOLD)),
+                .style(Style::new().bg(theme.accent).fg(theme.base).add_modifier(Modifier::BOLD)),
             confirm,
         );
         f.render_widget(
             Paragraph::new(cancel_text)
                 .alignment(Alignment::Center)
-                .style(Style::new().bg(theme.surface1).fg(theme.subtext)),
+                .style(Style::new().bg(theme.surface0).fg(theme.subtext)),
             cancel,
         );
         hits.push((confirm, Hit::InputSubmit));

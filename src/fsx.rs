@@ -53,38 +53,132 @@ pub fn clean(text: &str) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Dir,
+    DirConfig,
+    DirGit,
+    DirKey,
+    DirDownload,
+    DirDocument,
+    DirImage,
+    DirMusic,
+    DirVideo,
+    DirDesktop,
+    DirHome,
+    DirBuild,
+    DirNode,
+    DirSource,
+    DirArchive,
+    DirTemp,
     Link,
     Rust,
     Source,
-    Config,
+    Python,
+    Javascript,
+    Typescript,
+    Go,
+    Java,
+    Php,
+    Ruby,
+    Lua,
+    C,
+    Cpp,
+    Html,
+    Css,
+    Shell,
+    Docker,
+    Make,
+    CMake,
+    License,
+    Env,
+    Key,
+    Cert,
     Image,
     Video,
     Audio,
     Archive,
+    Package,
+    Disk,
     Pdf,
+    Document,
+    Spreadsheet,
+    Presentation,
+    Database,
+    Sql,
+    Font,
+    Log,
+    Csv,
     Text,
+    Markdown,
+    Config,
     Lock,
     Git,
     Exec,
+    Binary,
     Generic,
 }
 
 pub fn glyph(kind: Kind) -> &'static str {
     match kind {
         Kind::Dir => "\u{f07b}",
+        Kind::DirConfig => "\u{f013}",
+        Kind::DirGit => "\u{f1d3}",
+        Kind::DirKey => "\u{f084}",
+        Kind::DirDownload => "\u{f019}",
+        Kind::DirDocument => "\u{f02d}",
+        Kind::DirImage => "\u{f03e}",
+        Kind::DirMusic => "\u{f001}",
+        Kind::DirVideo => "\u{f03d}",
+        Kind::DirDesktop => "\u{f108}",
+        Kind::DirHome => "\u{f015}",
+        Kind::DirBuild => "\u{f0ad}",
+        Kind::DirNode => "\u{f1b2}",
+        Kind::DirSource => "\u{f121}",
+        Kind::DirArchive => "\u{f1c6}",
+        Kind::DirTemp => "\u{f1f8}",
         Kind::Link => "\u{f0c1}",
         Kind::Rust => "\u{e7a8}",
         Kind::Source => "\u{f121}",
-        Kind::Config => "\u{e615}",
+        Kind::Python => "\u{e73c}",
+        Kind::Javascript => "\u{e74e}",
+        Kind::Typescript => "\u{e628}",
+        Kind::Go => "\u{e627}",
+        Kind::Java => "\u{e738}",
+        Kind::Php => "\u{e73d}",
+        Kind::Ruby => "\u{e739}",
+        Kind::Lua => "\u{e620}",
+        Kind::C => "\u{e61e}",
+        Kind::Cpp => "\u{e61d}",
+        Kind::Html => "\u{e736}",
+        Kind::Css => "\u{e749}",
+        Kind::Shell => "\u{f120}",
+        Kind::Docker => "\u{e7b0}",
+        Kind::Make => "\u{f0ad}",
+        Kind::CMake => "\u{f0ad}",
+        Kind::License => "\u{f0a3}",
+        Kind::Env => "\u{f084}",
+        Kind::Key => "\u{f084}",
+        Kind::Cert => "\u{f0a3}",
         Kind::Image => "\u{f1c5}",
         Kind::Video => "\u{f03d}",
         Kind::Audio => "\u{f001}",
         Kind::Archive => "\u{f1c6}",
+        Kind::Package => "\u{f1b2}",
+        Kind::Disk => "\u{f0a0}",
         Kind::Pdf => "\u{f1c1}",
+        Kind::Document => "\u{f1c2}",
+        Kind::Spreadsheet => "\u{f1c3}",
+        Kind::Presentation => "\u{f1c4}",
+        Kind::Database => "\u{f1c0}",
+        Kind::Sql => "\u{f1c0}",
+        Kind::Font => "\u{f031}",
+        Kind::Log => "\u{f0f6}",
+        Kind::Csv => "\u{f0ce}",
         Kind::Text => "\u{f15c}",
+        Kind::Markdown => "\u{f48a}",
+        Kind::Config => "\u{f013}",
         Kind::Lock => "\u{f023}",
         Kind::Git => "\u{f1d3}",
-        Kind::Exec => "\u{f489}",
+        Kind::Exec => "\u{f120}",
+        Kind::Binary => "\u{f2db}",
         Kind::Generic => "\u{f15b}",
     }
 }
@@ -143,36 +237,105 @@ pub fn read_entries(
 }
 
 fn classify(path: &Path, is_dir: bool, is_symlink: bool, meta: Option<&fs::Metadata>) -> Kind {
-    if is_dir {
-        return Kind::Dir;
-    }
     if is_symlink {
         return Kind::Link;
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if is_dir {
+        return dir_kind(&name);
+    }
+    match name.as_str() {
+        "dockerfile" | "containerfile" => return Kind::Docker,
+        "makefile" | "gnumakefile" | "justfile" => return Kind::Make,
+        "cmakelists.txt" => return Kind::CMake,
+        "license" | "licence" | "copying" => return Kind::License,
+        ".gitignore" | ".gitattributes" | ".gitmodules" | ".gitconfig" => return Kind::Git,
+        ".bashrc" | ".zshrc" | ".profile" | ".bash_profile" | ".zprofile" => return Kind::Shell,
+        _ => {}
+    }
+    if name == ".env" || name.starts_with(".env.") {
+        return Kind::Env;
+    }
+    if name == "readme" || name.starts_with("readme.") {
+        return Kind::Markdown;
     }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "rs" => Kind::Rust,
-        "c" | "h" | "cc" | "cpp" | "hpp" | "go" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "py"
-        | "rb" | "lua" | "java" | "kt" | "swift" | "zig" => Kind::Source,
-        "toml" | "yaml" | "yml" | "json" | "ini" | "conf" | "cfg" => Kind::Config,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" => Kind::Image,
-        "mp4" | "mkv" | "mov" | "webm" | "avi" | "flv" => Kind::Video,
-        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "opus" => Kind::Audio,
-        "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" | "bz2" => Kind::Archive,
+        "py" | "pyi" | "pyw" => Kind::Python,
+        "js" | "mjs" | "cjs" | "jsx" | "vue" => Kind::Javascript,
+        "ts" | "tsx" | "mts" | "cts" => Kind::Typescript,
+        "go" => Kind::Go,
+        "java" | "kt" | "kts" | "scala" | "groovy" | "swift" | "zig" => Kind::Java,
+        "vim" | "el" | "clj" | "cljs" | "cljc" | "hs" | "lhs" | "ml" | "mli" | "ex" | "exs"
+        | "erl" | "hrl" | "fs" | "fsx" | "cs" | "nim" | "v" | "sol" | "dart" | "r" | "jl"
+        | "pl" | "pm" | "tcl" | "awk" => Kind::Source,
+        "php" => Kind::Php,
+        "rb" => Kind::Ruby,
+        "lua" => Kind::Lua,
+        "c" | "h" | "m" => Kind::C,
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Kind::Cpp,
+        "html" | "htm" | "xhtml" => Kind::Html,
+        "css" | "scss" | "sass" | "less" => Kind::Css,
+        "sh" | "bash" | "zsh" | "fish" | "ksh" => Kind::Shell,
+        "toml" | "yaml" | "yml" | "json" | "jsonc" | "ini" | "conf" | "cfg" | "desktop" => Kind::Config,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" | "tif" | "tiff" => {
+            Kind::Image
+        }
+        "mp4" | "mkv" | "mov" | "webm" | "avi" | "flv" | "m4v" | "wmv" => Kind::Video,
+        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "opus" | "aac" | "wma" => Kind::Audio,
+        "zip" | "tar" | "gz" | "xz" | "zst" | "zstd" | "7z" | "rar" | "bz2" | "tgz" | "tbz2"
+        | "txz" => Kind::Archive,
+        "deb" | "rpm" | "apk" | "pkg" | "snap" | "flatpak" | "appimage" => Kind::Package,
+        "iso" | "img" | "dmg" => Kind::Disk,
         "pdf" => Kind::Pdf,
-        "md" | "txt" | "log" | "rst" | "org" => Kind::Text,
+        "doc" | "docx" | "odt" | "rtf" | "pages" => Kind::Document,
+        "xls" | "xlsx" | "ods" | "numbers" => Kind::Spreadsheet,
+        "ppt" | "pptx" | "odp" | "keynote" => Kind::Presentation,
+        "db" | "sqlite" | "sqlite3" | "mdb" => Kind::Database,
+        "sql" => Kind::Sql,
+        "ttf" | "otf" | "woff" | "woff2" | "eot" => Kind::Font,
+        "log" => Kind::Log,
+        "csv" | "tsv" => Kind::Csv,
+        "md" | "markdown" | "mdx" => Kind::Markdown,
+        "txt" | "rst" | "org" | "adoc" => Kind::Text,
         "lock" => Kind::Lock,
         "gitignore" | "gitattributes" | "gitmodules" => Kind::Git,
-        "sh" | "bash" | "zsh" | "fish" | "exe" | "bin" => Kind::Exec,
+        "pem" | "key" | "p12" | "pfx" => Kind::Key,
+        "crt" | "cer" | "der" => Kind::Cert,
+        "exe" | "bin" | "o" | "so" | "dylib" | "a" | "dll" | "class" | "wasm" => Kind::Binary,
         _ => {
             if meta.is_some_and(executable) {
                 Kind::Exec
-            } else if path.file_name().is_some_and(|n| n == ".gitignore") {
-                Kind::Git
             } else {
                 Kind::Generic
             }
         }
+    }
+}
+
+fn dir_kind(name: &str) -> Kind {
+    match name {
+        ".git" => Kind::DirGit,
+        ".config" | ".local" | "config" | "etc" => Kind::DirConfig,
+        ".ssh" | ".gnupg" | "keys" => Kind::DirKey,
+        "downloads" | "download" => Kind::DirDownload,
+        "documents" | "docs" | "document" => Kind::DirDocument,
+        "pictures" | "photos" | "images" | "screenshots" => Kind::DirImage,
+        "music" | "audio" => Kind::DirMusic,
+        "videos" | "video" | "movies" => Kind::DirVideo,
+        "desktop" => Kind::DirDesktop,
+        "home" => Kind::DirHome,
+        "target" | "build" | "dist" | "out" | "bin" | "obj" => Kind::DirBuild,
+        "node_modules" | "vendor" | "packages" | "venv" | ".venv" => Kind::DirNode,
+        "src" | "source" | "sources" | "include" => Kind::DirSource,
+        "archive" | "archives" | "backups" | "backup" => Kind::DirArchive,
+        "tmp" | "temp" | "cache" | ".cache" => Kind::DirTemp,
+        _ => Kind::Dir,
     }
 }
 
@@ -300,8 +463,8 @@ pub fn copy_path(src: &Path, dst: &Path, overwrite: bool) -> io::Result<()> {
 pub struct Info {
     pub name: String,
     pub kind: String,
+    pub icon_kind: Kind,
     pub is_dir: bool,
-    pub is_symlink: bool,
     pub target: Option<PathBuf>,
     pub size: u64,
     pub size_text: String,
@@ -359,8 +522,8 @@ pub fn info(path: &Path) -> io::Result<Info> {
     Ok(Info {
         name: clean(&name),
         kind: kind.into(),
+        icon_kind: classify(path, meta.is_dir(), is_symlink, Some(&meta)),
         is_dir: meta.is_dir(),
-        is_symlink,
         target,
         size: meta.size(),
         size_text: if meta.is_dir() { "—".into() } else { human_size(meta.size()) },

@@ -104,7 +104,7 @@ fn draw_menu(
         (Rect::new(inner.x + half + gap, panel_y, inner.width.saturating_sub(half + gap), panel_height), 1usize, "创建与工具", "\u{f085}"),
     ];
     for (panel, col, label, icon) in panels {
-        let border = if menu.column() == col { theme.accent } else { theme.surface1 };
+        let border = if menu.column() == col { theme.surface2 } else { theme.surface1 };
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(border))
@@ -129,7 +129,7 @@ fn draw_menu(
             let entry = &menu.entries[index];
             let cell = Rect::new(pinner.x, pinner.y + row as u16, pinner.width, 1);
             let selected = index == menu.cursor;
-            let bg = if selected { theme.surface2 } else { theme.base };
+            let bg = if selected { theme.surface0 } else { theme.base };
             f.render_widget(Block::new().style(Style::new().bg(bg)), cell);
             if selected {
                 f.render_widget(
@@ -241,5 +241,5 @@ fn draw_help(f: &mut Frame, scroll: u16, area: Rect, theme: Theme) {
             Span::styled(*desc, Style::new().fg(theme.text)),
         ]));
     }
-    f.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.surface0)), inner);
+    f.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.base)), inner);
 }
