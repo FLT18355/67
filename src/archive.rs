@@ -6,6 +6,66 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CompressFormat {
+    TarGz,
+    TarXz,
+    TarBz2,
+    TarZst,
+    Tar,
+    Zip,
+    SevenZ,
+}
+
+impl CompressFormat {
+    pub const ALL: [Self; 7] = [
+        Self::TarGz,
+        Self::TarXz,
+        Self::TarBz2,
+        Self::TarZst,
+        Self::Tar,
+        Self::Zip,
+        Self::SevenZ,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TarGz => "tar.gz",
+            Self::TarXz => "tar.xz",
+            Self::TarBz2 => "tar.bz2",
+            Self::TarZst => "tar.zst",
+            Self::Tar => "tar",
+            Self::Zip => "zip",
+            Self::SevenZ => "7z",
+        }
+    }
+
+    pub fn ext(self) -> &'static str {
+        self.label()
+    }
+
+    pub fn available(self) -> bool {
+        match self {
+            Self::Zip => tool_exists("zip"),
+            Self::SevenZ => tool_exists("7z") || tool_exists("7zz"),
+            Self::TarZst => tool_exists("tar") && tool_exists("zstd"),
+            _ => tool_exists("tar"),
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::TarGz => "最常用，压缩快",
+            Self::TarXz => "体积更小，速度慢",
+            Self::TarBz2 => "老牌高压缩",
+            Self::TarZst => "又快又小",
+            Self::Tar => "不压缩，只打包",
+            Self::Zip => "跨平台通用",
+            Self::SevenZ => "高压缩，兼容 7z",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveKind {
     Tar,
     TarGz,
@@ -198,31 +258,80 @@ fn extract_single(path: &Path, dest_parent: &Path, kind: ArchiveKind) -> Result<
     Ok(target)
 }
 
-pub fn compress_targz(paths: &[PathBuf], base: &Path) -> Result<PathBuf, String> {
+pub fn suggested_stem(paths: &[PathBuf]) -> String {
+    if paths.len() == 1 {
+        archive_stem(&paths[0])
+    } else {
+        "bundle".into()
+    }
+}
+
+pub fn filename(stem: &str, format: CompressFormat) -> String {
+    let mut stem = stem.trim().trim_end_matches('.').to_string();
+    let suffix = format!(".{}", format.ext());
+    let lower = stem.to_ascii_lowercase();
+    if lower.ends_with(&suffix) {
+        stem.truncate(stem.len() - suffix.len());
+    }
+    if stem.is_empty() {
+        stem = "archive".into();
+    }
+    format!("{stem}{suffix}")
+}
+
+pub fn compress(
+    paths: &[PathBuf],
+    base: &Path,
+    stem: &str,
+    format: CompressFormat,
+) -> Result<PathBuf, String> {
     if paths.is_empty() {
         return Err("没有可以压缩的东西喵".into());
     }
-    if !tool_exists("tar") {
-        return Err("系统里没有 tar，装一个再试试喵".into());
+    if !format.available() {
+        return Err(format!("系统里缺少 {} 需要的工具喵", format.label()));
     }
-    let name = if paths.len() == 1 {
-        format!("{}.tar.gz", archive_stem(&paths[0]))
-    } else {
-        "bundle.tar.gz".into()
-    };
-    let dest = fsx::unique_path(&base.join(name));
-    let mut cmd = Command::new("tar");
-    cmd.arg("-czf").arg(&dest).arg("-C").arg(base).arg("--");
-    let mut any = false;
-    for path in paths {
-        if let Some(name) = path.file_name() {
-            cmd.arg(name);
-            any = true;
-        }
-    }
-    if !any {
+    let names: Vec<&std::ffi::OsStr> = paths.iter().filter_map(|path| path.file_name()).collect();
+    if names.is_empty() {
         return Err("这些文件没有名字，压不起来喵".into());
     }
-    run(&mut cmd, "tar")?;
+    let dest = fsx::unique_path(&base.join(filename(stem, format)));
+    let result = match format {
+        CompressFormat::Zip => {
+            let mut cmd = Command::new("zip");
+            cmd.arg("-r").arg("-q").arg("-y").arg(&dest).arg("--").args(&names);
+            cmd.current_dir(base);
+            run(&mut cmd, "zip")
+        }
+        CompressFormat::SevenZ => {
+            let tool = if tool_exists("7z") { "7z" } else { "7zz" };
+            let mut cmd = Command::new(tool);
+            cmd.arg("a").arg("-y").arg(&dest).arg("--").args(&names);
+            cmd.current_dir(base);
+            run(&mut cmd, tool)
+        }
+        _ => {
+            let flag = match format {
+                CompressFormat::TarGz => "-czf",
+                CompressFormat::TarXz => "-cJf",
+                CompressFormat::TarBz2 => "-cjf",
+                CompressFormat::TarZst => "--zstd",
+                _ => "-cf",
+            };
+            let mut cmd = Command::new("tar");
+            if format == CompressFormat::TarZst {
+                cmd.arg(flag);
+                cmd.arg("-cf");
+            } else {
+                cmd.arg(flag);
+            }
+            cmd.arg(&dest).arg("-C").arg(base).arg("--").args(&names);
+            run(&mut cmd, "tar")
+        }
+    };
+    if let Err(err) = result {
+        let _ = fs::remove_file(&dest);
+        return Err(err);
+    }
     Ok(dest)
 }

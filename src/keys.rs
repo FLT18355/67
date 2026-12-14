@@ -16,6 +16,8 @@ impl App {
             Modal::Conflict(_) => 4,
             Modal::Input(_) => 5,
             Modal::Help { .. } => 6,
+            Modal::Info(_) => 7,
+            Modal::Compress(_) => 8,
         };
         match mode {
             0 => self.key_main(key),
@@ -24,7 +26,9 @@ impl App {
             3 => self.key_confirm(key),
             4 => self.key_conflict(key),
             5 => self.key_input(key),
-            _ => self.key_help(key),
+            6 => self.key_help(key),
+            7 => self.key_info(key),
+            _ => self.key_compress(key),
         }
     }
 
@@ -48,18 +52,15 @@ impl App {
             KeyCode::Char(' ') => self.panes[self.active].toggle(),
             KeyCode::Char('a') if !ctrl => self.select_all(),
             KeyCode::Char('m') if !ctrl => self.open_menu(),
-            KeyCode::Char('n') if !ctrl => {
-                self.modal = Modal::Input(Input::new(InputKind::NewDir, ""));
-            }
-            KeyCode::Char('t') if !ctrl => {
-                self.modal = Modal::Input(Input::new(InputKind::NewFile, ""));
-            }
+            KeyCode::Char('n') if !ctrl => self.open_create(true),
+            KeyCode::Char('t') if !ctrl => self.open_create(false),
+            KeyCode::Char('i') if !ctrl => self.open_info(),
             KeyCode::Char('r') if !ctrl => self.rename_input(),
             KeyCode::Char('d') if !ctrl => self.delete_request(),
             KeyCode::Char('x') if !ctrl => self.system_open(),
             KeyCode::Char('e') if !ctrl => self.extract_selected(false),
             KeyCode::Char('E') => self.extract_selected(true),
-            KeyCode::Char('z') if !ctrl => self.compress_selected(),
+            KeyCode::Char('z') if !ctrl => self.open_compress(),
             KeyCode::F(2) | KeyCode::Char(',') => self.open_settings(),
             KeyCode::F(1) | KeyCode::Char('?') => self.modal = Modal::Help { scroll: 0 },
             KeyCode::F(5) => {
@@ -190,6 +191,7 @@ impl App {
         match key.code {
             KeyCode::Esc => self.modal = Modal::None,
             KeyCode::Enter => self.input_submit(),
+            KeyCode::Tab => self.toggle_create_mode(),
             KeyCode::Backspace => input.backspace(),
             KeyCode::Delete => input.delete(),
             KeyCode::Left => input.cursor = input.cursor.saturating_sub(1),
@@ -201,6 +203,58 @@ impl App {
                 input.cursor = 0;
             }
             KeyCode::Char(ch) if !ctrl => input.insert(ch),
+            _ => {}
+        }
+    }
+
+    fn key_info(&mut self, key: KeyEvent) {
+        let Modal::Info(info) = &mut self.modal else { return };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('i') => self.modal = Modal::None,
+            KeyCode::Up | KeyCode::Char('k') => info.scroll = info.scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => info.scroll = info.scroll.saturating_add(1),
+            KeyCode::PageUp => info.scroll = info.scroll.saturating_sub(6),
+            KeyCode::PageDown => info.scroll = info.scroll.saturating_add(6),
+            _ => {}
+        }
+    }
+
+    fn key_compress(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Modal::Compress(dialog) = &mut self.modal else { return };
+        match key.code {
+            KeyCode::Esc => self.modal = Modal::None,
+            KeyCode::Enter => self.apply_compress(),
+            KeyCode::Up | KeyCode::Tab => {
+                self.compress_cycle(-1);
+            }
+            KeyCode::Down | KeyCode::BackTab => {
+                self.compress_cycle(1);
+            }
+            KeyCode::Left => dialog.cursor = dialog.cursor.saturating_sub(1),
+            KeyCode::Right => dialog.cursor = (dialog.cursor + 1).min(dialog.chars.len()),
+            KeyCode::Home => dialog.cursor = 0,
+            KeyCode::End => dialog.cursor = dialog.chars.len(),
+            KeyCode::Backspace => {
+                if dialog.cursor > 0 {
+                    dialog.chars.remove(dialog.cursor - 1);
+                    dialog.cursor -= 1;
+                }
+            }
+            KeyCode::Delete => {
+                if dialog.cursor < dialog.chars.len() {
+                    dialog.chars.remove(dialog.cursor);
+                }
+            }
+            KeyCode::Char('u') if ctrl => {
+                dialog.chars.clear();
+                dialog.cursor = 0;
+            }
+            KeyCode::Char(ch) if !ctrl => {
+                dialog.chars.insert(dialog.cursor, ch);
+                dialog.cursor += 1;
+                dialog.error = None;
+            }
             _ => {}
         }
     }
@@ -218,10 +272,20 @@ impl App {
     }
 
     pub fn on_paste(&mut self, text: &str) {
-        if let Modal::Input(input) = &mut self.modal {
-            for ch in text.chars().filter(|ch| *ch != '\n' && *ch != '\r') {
-                input.insert(ch);
+        match &mut self.modal {
+            Modal::Input(input) => {
+                for ch in text.chars().filter(|ch| *ch != '\n' && *ch != '\r') {
+                    input.insert(ch);
+                }
             }
+            Modal::Compress(dialog) => {
+                for ch in text.chars().filter(|ch| *ch != '\n' && *ch != '\r') {
+                    dialog.chars.insert(dialog.cursor, ch);
+                    dialog.cursor += 1;
+                }
+                dialog.error = None;
+            }
+            _ => {}
         }
     }
 }

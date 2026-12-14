@@ -7,6 +7,7 @@ mod fsx;
 mod keys;
 mod mouse;
 mod overlays;
+mod popups;
 mod settings_actions;
 mod settings_view;
 mod state;
@@ -203,12 +204,13 @@ fn print_help() {
          Space      选中并向下移动\n  \
          a          全选 / 全不选\n  \
          m/右键     居中操作菜单（复制、移动、解压、压缩…）\n  \
-         n / t      新建文件夹 / 文件\n  \
+         n / t      批量新建文件夹 / 文件（逗号分隔）\n  \
          r          重命名\n  \
          d          删除\n  \
          x          用系统程序打开\n  \
+         i          单个文件 / 文件夹的详细信息\n  \
          e / E      解压到当前 / 对面窗格\n  \
-         z          压缩为 tar.gz\n  \
+         z          打开压缩设置（tar / zip / 7z 等）\n  \
          F2/,       全屏双栏设置\n  \
          F5         刷新\n  \
          ?          帮助\n  \

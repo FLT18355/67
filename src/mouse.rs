@@ -48,6 +48,10 @@ impl App {
     }
 
     fn on_scroll(&mut self, pos: Position, delta: isize) {
+        if matches!(self.modal, Modal::Compress(_)) {
+            self.compress_cycle(delta.signum() as isize);
+            return;
+        }
         match &mut self.modal {
             Modal::None => {
                 if let Some(index) = self.pane_areas.iter().position(|rect| rect.contains(pos)) {
@@ -63,6 +67,10 @@ impl App {
             Modal::Help { scroll } => {
                 *scroll = scroll.saturating_add_signed(delta.clamp(-1, 1) as i16);
             }
+            Modal::Info(info) => {
+                info.scroll = info.scroll.saturating_add_signed(delta.clamp(-1, 1) as i16);
+            }
+            Modal::Compress(_) => {}
             _ => {}
         }
     }
@@ -102,6 +110,19 @@ impl App {
             Hit::SettingsRow(index) => self.settings_select_option(index),
             Hit::Conflict(index) => self.conflict_apply(index),
             Hit::Confirm(yes) => self.delete_apply(yes),
+            Hit::CreateMode(dir) => self.set_create_mode(dir),
+            Hit::CompressFormat(index) => {
+                let all = crate::archive::CompressFormat::ALL;
+                if let Modal::Compress(dialog) = &mut self.modal {
+                    dialog.format = all[index.min(all.len() - 1)];
+                    dialog.error = None;
+                }
+            }
+            Hit::CompressStart => self.apply_compress(),
+            Hit::CompressCancel => self.modal = Modal::None,
+            Hit::InfoClose => self.modal = Modal::None,
+            Hit::InputSubmit => self.input_submit(),
+            Hit::InputCancel => self.modal = Modal::None,
         }
     }
 }

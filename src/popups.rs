@@ -1,0 +1,338 @@
+// 信息与压缩的悬浮卡片喵~ 详情要细，压缩要顺手
+use crate::archive::{self, CompressFormat};
+use crate::fsx;
+use crate::state::{CompressModal, Hit, InfoModal};
+use crate::theme::Theme;
+use crate::ui::{centered, dialog_block, fit_path, pretty_path, shadow};
+use ratatui::Frame;
+use ratatui::layout::{Alignment, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+
+pub fn draw_info(
+    f: &mut Frame,
+    modal: &InfoModal,
+    area: Rect,
+    theme: Theme,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    let width = 80u16.min(area.width.saturating_sub(4)).max(36);
+    let height = 27u16.min(area.height.saturating_sub(2)).max(8);
+    let rect = centered(area, width, height);
+    shadow(f, rect, area, theme);
+    f.render_widget(Clear, rect);
+    let foot = Line::from(" ↑↓ 滚动 · Esc / i 关闭 ")
+        .alignment(Alignment::Right)
+        .style(Style::new().fg(theme.overlay));
+    let block = dialog_block("详细信息", theme, theme.accent2).title_bottom(foot);
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    if inner.height < 5 || inner.width < 20 {
+        return;
+    }
+    if let Some(err) = &modal.error {
+        f.render_widget(
+            Paragraph::new(Span::styled(format!("  {err}"), Style::new().fg(theme.red)))
+                .style(Style::new().bg(theme.surface0)),
+            inner,
+        );
+        return;
+    }
+    let Some(info) = &modal.info else { return };
+
+    let hero = Rect::new(inner.x, inner.y, inner.width, 3.min(inner.height));
+    f.render_widget(Block::new().style(Style::new().bg(theme.base)), hero);
+    let icon = if info.is_dir {
+        "\u{f07b}"
+    } else if info.is_symlink {
+        "\u{f0c1}"
+    } else {
+        "\u{f15b}"
+    };
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(vec![
+                Span::raw(" "),
+                Span::styled(format!("{icon}  "), Style::new().fg(theme.blue).add_modifier(Modifier::BOLD)),
+                Span::styled(info.name.clone(), Style::new().fg(theme.text).add_modifier(Modifier::BOLD)),
+            ]),
+            Line::from(vec![
+                Span::raw("   "),
+                Span::styled(
+                    fit_path(&pretty_path(&modal.path), inner.width.saturating_sub(6)),
+                    Style::new().fg(theme.overlay),
+                ),
+            ]),
+        ])
+        .style(Style::new().bg(theme.base)),
+        hero,
+    );
+
+    let mut lines = Vec::new();
+    lines.push(section("基础", theme));
+    lines.push(kv("类型", &info.kind, theme.text, theme));
+    let size_value = if info.is_dir {
+        format!("— · 目录项 {} 字节", info.size)
+    } else {
+        format!("{} · {} 字节", info.size_text, info.size)
+    };
+    lines.push(kv("大小", &size_value, theme.text, theme));
+    if let Some(target) = &info.target {
+        lines.push(kv("链接目标", &target.to_string_lossy(), theme.blue, theme));
+    }
+    if let Some(count) = info.children {
+        lines.push(kv("直接子项", &format!("{count} 个"), theme.text, theme));
+    }
+    lines.push(Line::from(""));
+    lines.push(section("权限", theme));
+    lines.push(Line::from(vec![
+        Span::styled(label_pad("模式"), Style::new().fg(theme.overlay)),
+        Span::styled(info.mode_text.clone(), Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("   八进制 {}", info.mode_octal), Style::new().fg(theme.accent2)),
+    ]));
+    lines.push(kv("所有者", &format!("{}  (uid {})", info.owner, info.uid), theme.text, theme));
+    lines.push(kv("用户组", &format!("{}  (gid {})", info.group, info.gid), theme.text, theme));
+    lines.push(Line::from(""));
+    lines.push(section("时间", theme));
+    lines.push(kv("修改", &info.modified, theme.subtext, theme));
+    lines.push(kv("访问", &info.accessed, theme.subtext, theme));
+    lines.push(kv("创建", &info.created, theme.subtext, theme));
+    lines.push(Line::from(""));
+    lines.push(section("存储", theme));
+    lines.push(kv("inode", &info.inode.to_string(), theme.text, theme));
+    lines.push(kv("硬链接", &info.links.to_string(), theme.text, theme));
+    lines.push(kv("设备", &info.device.to_string(), theme.text, theme));
+    lines.push(kv(
+        "占用",
+        &format!("{} 字节 · {} 块 × {} 字节", info.blocks * info.block_size, info.blocks, info.block_size),
+        theme.text,
+        theme,
+    ));
+
+    let body = Rect::new(
+        inner.x,
+        inner.y + hero.height,
+        inner.width,
+        inner.height.saturating_sub(hero.height + 1),
+    );
+    f.render_widget(
+        Paragraph::new(lines)
+            .style(Style::new().bg(theme.surface0))
+            .scroll((modal.scroll, 0)),
+        body,
+    );
+    let close_text = " Esc 关闭 ";
+    let close_width = Line::from(close_text).width() as u16;
+    let close = Rect::new(inner.right().saturating_sub(close_width), inner.bottom() - 1, close_width, 1);
+    f.render_widget(
+        Paragraph::new(close_text)
+            .alignment(Alignment::Center)
+            .style(Style::new().bg(theme.surface1).fg(theme.subtext).add_modifier(Modifier::BOLD)),
+        close,
+    );
+    hits.push((close, Hit::InfoClose));
+}
+
+fn section(title: &str, theme: Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::styled("  ", Style::new()),
+        Span::styled(format!("✦ {title}"), Style::new().fg(theme.accent2).add_modifier(Modifier::BOLD)),
+    ])
+}
+
+fn kv(label: &str, value: &str, color: Color, theme: Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(label_pad(label), Style::new().fg(theme.overlay)),
+        Span::styled(value.to_string(), Style::new().fg(color)),
+    ])
+}
+
+fn label_pad(label: &str) -> String {
+    let width: usize = label
+        .chars()
+        .map(|ch| if (ch as u32) >= 0x2e80 { 2 } else { 1 })
+        .sum();
+    format!("  {label}{}", " ".repeat(10usize.saturating_sub(width)))
+}
+
+pub fn draw_compress(
+    f: &mut Frame,
+    dialog: &CompressModal,
+    area: Rect,
+    theme: Theme,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    let width = 78u16.min(area.width.saturating_sub(4)).max(40);
+    let height = 18u16.min(area.height.saturating_sub(2)).max(10);
+    let rect = centered(area, width, height);
+    shadow(f, rect, area, theme);
+    f.render_widget(Clear, rect);
+    let title = format!("压缩 · {} 个项目", dialog.sources.len());
+    let foot = Line::from(" Enter 开始 · ↑↓ 换格式 · Esc 取消 ")
+        .alignment(Alignment::Right)
+        .style(Style::new().fg(theme.overlay));
+    let block = dialog_block(&title, theme, theme.yellow).title_bottom(foot);
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    if inner.height < 12 || inner.width < 30 {
+        return;
+    }
+
+    let base_line = Line::from(vec![
+        Span::raw(" "),
+        Span::styled("\u{f07b} ", Style::new().fg(theme.blue)),
+        Span::styled(pretty_path(&dialog.base), Style::new().fg(theme.subtext)),
+    ]);
+    let source_line = Line::from(vec![
+        Span::raw(" "),
+        Span::styled("\u{f0c5} ", Style::new().fg(theme.overlay)),
+        Span::styled(source_summary(&dialog.sources), Style::new().fg(theme.overlay)),
+    ]);
+    f.render_widget(
+        Paragraph::new(vec![base_line, source_line, Line::from("")])
+            .style(Style::new().bg(theme.surface0)),
+        Rect::new(inner.x, inner.y, inner.width, 3.min(inner.height)),
+    );
+    f.render_widget(
+        Paragraph::new(Span::styled("  压缩包名称", Style::new().fg(theme.overlay)))
+            .style(Style::new().bg(theme.surface0)),
+        Rect::new(inner.x, inner.y + 3, inner.width, 1),
+    );
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("输出：", Style::new().fg(theme.overlay)),
+            Span::styled(
+                archive::filename(&dialog.chars.iter().collect::<String>(), dialog.format),
+                Style::new().fg(theme.green).add_modifier(Modifier::BOLD),
+            ),
+        ]))
+        .style(Style::new().bg(theme.surface0)),
+        Rect::new(inner.x, inner.y + 7, inner.width, 1),
+    );
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("✦ 格式 ", Style::new().fg(theme.accent2).add_modifier(Modifier::BOLD)),
+            Span::styled("用 ↑↓ 切换，选中的格式会显示在名字后面", Style::new().fg(theme.overlay)),
+        ]))
+        .style(Style::new().bg(theme.surface0)),
+        Rect::new(inner.x, inner.y + 9, inner.width, 1),
+    );
+
+    let field = Rect::new(inner.x + 1, inner.y + 4, inner.width.saturating_sub(2), 3);
+    let field_block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme.yellow))
+        .style(Style::new().bg(theme.base));
+    let field_inner = field_block.inner(field);
+    f.render_widget(field_block, field);
+    let before: String = dialog.chars[..dialog.cursor.min(dialog.chars.len())].iter().collect();
+    let at = dialog.chars.get(dialog.cursor).copied();
+    let after: String = dialog.chars[(dialog.cursor + usize::from(at.is_some())).min(dialog.chars.len())..]
+        .iter()
+        .collect();
+    let mut spans = vec![Span::styled(before, Style::new().fg(theme.text))];
+    match at {
+        Some(ch) => spans.push(Span::styled(ch.to_string(), Style::new().bg(theme.yellow).fg(theme.base))),
+        None => spans.push(Span::styled(" ", Style::new().bg(theme.yellow).fg(theme.base))),
+    }
+    spans.push(Span::styled(after, Style::new().fg(theme.text)));
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::new().bg(theme.base)),
+        Rect::new(field_inner.x, field_inner.y, field_inner.width, 1),
+    );
+
+    let chips_y = inner.y + 10;
+    let mut x = inner.x + 1;
+    for (index, format) in CompressFormat::ALL.iter().enumerate() {
+        let label = format!(" {} ", format.label());
+        let chip_width = Line::from(label.clone()).width() as u16;
+        if x + chip_width > inner.right() - 1 {
+            break;
+        }
+        let selected = *format == dialog.format;
+        let available = format.available();
+        let bg = if selected {
+            theme.yellow
+        } else if available {
+            theme.surface1
+        } else {
+            theme.surface0
+        };
+        let fg = if selected {
+            theme.base
+        } else if available {
+            theme.text
+        } else {
+            theme.overlay
+        };
+        let chip = Rect::new(x, chips_y, chip_width, 1);
+        f.render_widget(
+            Paragraph::new(label)
+                .alignment(Alignment::Center)
+                .style(Style::new().bg(bg).fg(fg).add_modifier(Modifier::BOLD)),
+            chip,
+        );
+        hits.push((chip, Hit::CompressFormat(index)));
+        x += chip_width + 1;
+    }
+    let hint = format!(
+        "{} · {}",
+        dialog.format.hint(),
+        if dialog.format.available() { "工具就绪" } else { "缺少系统工具，换一个吧" }
+    );
+    f.render_widget(
+        Paragraph::new(Span::styled(format!("  {hint}"), Style::new().fg(theme.overlay)))
+            .style(Style::new().bg(theme.surface0)),
+        Rect::new(inner.x, inner.y + 11, inner.width, 1),
+    );
+
+    if let Some(err) = &dialog.error {
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("  \u{f071} ", Style::new().fg(theme.red)),
+                Span::styled(fsx::clean(err), Style::new().fg(theme.red)),
+            ]))
+            .style(Style::new().bg(theme.surface0)),
+            Rect::new(inner.x, inner.bottom().saturating_sub(2), inner.width, 1),
+        );
+    }
+    let buttons = Rect::new(inner.x + 1, inner.bottom() - 1, inner.width.saturating_sub(2), 1);
+    let start = "  开始压缩 (Enter)  ";
+    let cancel = "  取消 (Esc)  ";
+    let start_width = Line::from(start).width() as u16;
+    let cancel_width = Line::from(cancel).width() as u16;
+    if buttons.width >= start_width + cancel_width + 2 {
+        let start_rect = Rect::new(buttons.right().saturating_sub(start_width + cancel_width + 1), buttons.y, start_width, 1);
+        let cancel_rect = Rect::new(buttons.right().saturating_sub(cancel_width), buttons.y, cancel_width, 1);
+        f.render_widget(
+            Paragraph::new(start)
+                .alignment(Alignment::Center)
+                .style(Style::new().bg(theme.yellow).fg(theme.base).add_modifier(Modifier::BOLD)),
+            start_rect,
+        );
+        f.render_widget(
+            Paragraph::new(cancel)
+                .alignment(Alignment::Center)
+                .style(Style::new().bg(theme.surface1).fg(theme.subtext)),
+            cancel_rect,
+        );
+        hits.push((start_rect, Hit::CompressStart));
+        hits.push((cancel_rect, Hit::CompressCancel));
+    }
+}
+
+fn source_summary(sources: &[std::path::PathBuf]) -> String {
+    let names: Vec<String> = sources
+        .iter()
+        .take(2)
+        .map(|path| fsx::clean(&path.file_name().unwrap_or_default().to_string_lossy()))
+        .collect();
+    if sources.len() > 2 {
+        format!("{} … 还有 {} 个", names.join(" · "), sources.len() - 2)
+    } else {
+        names.join(" · ")
+    }
+}

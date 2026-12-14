@@ -170,23 +170,64 @@ pub fn draw_conflict(
     }
 }
 
-pub fn draw_input(f: &mut Frame, input: &Input, area: Rect, theme: Theme) {
-    let rect = centered(area, 64, 9);
+pub fn draw_input(
+    f: &mut Frame,
+    input: &Input,
+    area: Rect,
+    theme: Theme,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    let create = matches!(input.kind, InputKind::Create { .. });
+    let rect = centered(area, 70, if create { 14 } else { 11 });
     shadow(f, rect, area, theme);
     f.render_widget(Clear, rect);
     let title = match &input.kind {
-        InputKind::NewDir => "新建文件夹",
-        InputKind::NewFile => "新建文件",
+        InputKind::Create { .. } => "新建项目",
         InputKind::Rename(_) => "重命名",
     };
-    let foot = Line::from(" Enter 确定 · Esc 取消 ")
-        .alignment(Alignment::Right)
-        .style(Style::new().fg(theme.overlay));
+    let foot = Line::from(if create {
+        " Tab 切换类型 · Enter 创建 · Esc 取消 "
+    } else {
+        " Enter 确定 · Esc 取消 "
+    })
+    .alignment(Alignment::Right)
+    .style(Style::new().fg(theme.overlay));
     let block = dialog_block(title, theme, theme.accent).title_bottom(foot);
     let inner = block.inner(rect);
     f.render_widget(block, rect);
-    if inner.height < 4 || inner.width < 10 {
+    if inner.height < 4 || inner.width < 16 {
         return;
+    }
+
+    let mut y = inner.y;
+    if let InputKind::Create { dir } = input.kind {
+        let mut x = inner.x + 1;
+        for (label, mode_dir) in [("文件 ", false), ("文件夹 ", true)] {
+            let selected = dir == mode_dir;
+            let text = if selected { format!("▌ {label}") } else { format!(" {label}") };
+            let width = Line::from(text.clone()).width() as u16;
+            let chip = Rect::new(x, y, width, 1);
+            f.render_widget(
+                Paragraph::new(text).style(
+                    Style::new()
+                        .bg(if selected { theme.green } else { theme.surface1 })
+                        .fg(if selected { theme.base } else { theme.subtext })
+                        .add_modifier(Modifier::BOLD),
+                ),
+                chip,
+            );
+            hits.push((chip, Hit::CreateMode(mode_dir)));
+            x += width + 1;
+        }
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                format!("  一次可以写多个名字，用逗号隔开 · 将创建{}", if dir { "文件夹" } else { "文件" }),
+                Style::new().fg(theme.overlay),
+            ))
+            .style(Style::new().bg(theme.surface0)),
+            Rect::new(x.saturating_sub(1), y, inner.right().saturating_sub(x), 1),
+        );
+        y += 2;
     }
 
     f.render_widget(
@@ -195,17 +236,17 @@ pub fn draw_input(f: &mut Frame, input: &Input, area: Rect, theme: Theme) {
             Style::new().fg(theme.subtext),
         ))
         .style(Style::new().bg(theme.surface0)),
-        Rect::new(inner.x, inner.y, inner.width, 1),
+        Rect::new(inner.x, y, inner.width, 1),
     );
+    y += 2;
 
-    let field = Rect::new(inner.x + 1, inner.y + 2, inner.width.saturating_sub(2), 3);
+    let field = Rect::new(inner.x + 1, y, inner.width.saturating_sub(2), 3);
     let field_block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme.surface2))
+        .border_style(Style::new().fg(theme.accent2))
         .style(Style::new().bg(theme.base));
     let field_inner = field_block.inner(field);
     f.render_widget(field_block, field);
-
     let before: String = input.chars[..input.cursor.min(input.chars.len())].iter().collect();
     let at = input.chars.get(input.cursor).copied();
     let after: String = input.chars[(input.cursor + usize::from(at.is_some())).min(input.chars.len())..]
@@ -223,15 +264,66 @@ pub fn draw_input(f: &mut Frame, input: &Input, area: Rect, theme: Theme) {
         Paragraph::new(Line::from(spans)).style(Style::new().bg(theme.base)),
         field_inner,
     );
+    y += 4;
 
-    if let InputKind::Rename(src) = &input.kind {
-        let old = pretty_path(src);
-        if inner.height >= 6 {
-            f.render_widget(
-                Paragraph::new(Span::styled(format!("  原来：{old}"), Style::new().fg(theme.overlay)))
-                    .style(Style::new().bg(theme.surface0)),
-                Rect::new(inner.x, inner.y + 5, inner.width, 1),
-            );
+    match &input.kind {
+        InputKind::Create { dir } => {
+            let names: Vec<String> = input
+                .value()
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect();
+            let kind = if *dir { "文件夹" } else { "文件" };
+            if y < inner.bottom() {
+                let preview = if names.is_empty() {
+                    "  还没有名字喵~".to_string()
+                } else if names.len() <= 3 {
+                    format!("  将创建 {} 个{kind}：{}", names.len(), names.join(" · "))
+                } else {
+                    format!("  将创建 {} 个{kind}：{} · {} · …", names.len(), names[0], names[1])
+                };
+                f.render_widget(
+                    Paragraph::new(Span::styled(preview, Style::new().fg(theme.accent2)))
+                        .style(Style::new().bg(theme.surface0)),
+                    Rect::new(inner.x, y, inner.width, 1),
+                );
+            }
         }
+        InputKind::Rename(src) => {
+            let old = pretty_path(src);
+            if inner.height >= 6 {
+                f.render_widget(
+                    Paragraph::new(Span::styled(format!("  原来：{old}"), Style::new().fg(theme.overlay)))
+                        .style(Style::new().bg(theme.surface0)),
+                    Rect::new(inner.x, inner.bottom() - 2, inner.width, 1),
+                );
+            }
+        }
+    }
+
+    let confirm_text = if create { " 创建 (Enter) " } else { " 确认 (Enter) " };
+    let cancel_text = " 取消 (Esc) ";
+    let confirm_width = Line::from(confirm_text).width() as u16;
+    let cancel_width = Line::from(cancel_text).width() as u16;
+    let row = inner.bottom() - 1;
+    if inner.width >= confirm_width + cancel_width + 2 {
+        let cancel = Rect::new(inner.right().saturating_sub(cancel_width), row, cancel_width, 1);
+        let confirm = Rect::new(cancel.x.saturating_sub(confirm_width + 1), row, confirm_width, 1);
+        f.render_widget(
+            Paragraph::new(confirm_text)
+                .alignment(Alignment::Center)
+                .style(Style::new().bg(theme.green).fg(theme.base).add_modifier(Modifier::BOLD)),
+            confirm,
+        );
+        f.render_widget(
+            Paragraph::new(cancel_text)
+                .alignment(Alignment::Center)
+                .style(Style::new().bg(theme.surface1).fg(theme.subtext)),
+            cancel,
+        );
+        hits.push((confirm, Hit::InputSubmit));
+        hits.push((cancel, Hit::InputCancel));
     }
 }

@@ -110,45 +110,7 @@ fn draw_pane(
     if inner.width < 3 || inner.height < 2 {
         return;
     }
-    let nav = Rect::new(inner.x, inner.y, inner.width, 1);
-    f.render_widget(
-        Paragraph::new(Span::styled(
-            " ↑ 上级 ",
-            Style::new().fg(if active { theme.accent } else { theme.subtext }).add_modifier(Modifier::BOLD),
-        ))
-        .style(Style::new().bg(theme.surface0)),
-        nav,
-    );
-    f.render_widget(
-        Paragraph::new(Span::styled(" h ", Style::new().fg(theme.overlay)))
-            .alignment(Alignment::Right)
-            .style(Style::new().bg(theme.surface0)),
-        nav,
-    );
-    if interactive {
-        hits.push((nav, Hit::Parent(index)));
-    }
-    let list = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
-    if pane.entries.is_empty() {
-        let (glyph, color) = if pane.error.is_some() { ("\u{f071}", theme.red) } else { ("\u{f07b}", theme.overlay) };
-        let body = pane.error.clone().unwrap_or_else(|| "这里空空的喵~".into());
-        let mid = Layout::vertical([Constraint::Fill(1), Constraint::Length(3), Constraint::Fill(1)]).split(list)[1];
-        f.render_widget(
-            Paragraph::new(vec![
-                Line::from(""),
-                Line::from(Span::styled(format!("{glyph}  {body}"), Style::new().fg(color))),
-                Line::from(Span::styled("按 n 放一个新东西进来吧", Style::new().fg(theme.overlay))),
-            ])
-            .alignment(Alignment::Center)
-            .wrap(Wrap { trim: true })
-            .style(Style::new().bg(theme.base)),
-            mid,
-        );
-        return;
-    }
-
-    pane.state.select(Some(pane.cursor.min(pane.entries.len() - 1)));
-    let cursor_row = pane.cursor;
+    let list = inner;
     let width = list.width;
     let show_age = show_meta && width >= 42;
     let show_size = show_meta && width >= 28;
@@ -159,9 +121,62 @@ fn draw_pane(
     } else {
         vec![Constraint::Length(2), Constraint::Min(4)]
     };
+    let parent_cells = |theme: Theme| {
+        let mut cells = vec![
+            Cell::from(Span::styled(" ", Style::new())),
+            Cell::from(Line::from(vec![
+                Span::raw("  "),
+                Span::styled("\u{f062} ", Style::new().fg(theme.accent2)),
+                Span::styled("上级目录", Style::new().fg(theme.text)),
+            ])),
+        ];
+        if show_size {
+            cells.push(Cell::from(Line::from(Span::styled("—", Style::new().fg(theme.overlay))).right_aligned()));
+        }
+        if show_age {
+            cells.push(Cell::from(Line::from(Span::styled("—", Style::new().fg(theme.overlay))).right_aligned()));
+        }
+        Row::new(cells)
+    };
 
+    if pane.entries.is_empty() {
+        pane.state.select(None);
+        let height = 1.min(list.height);
+        if height > 0 {
+            f.render_widget(
+                Table::new(vec![parent_cells(theme)], constraints.clone())
+                    .style(Style::new().bg(theme.base))
+                    .column_spacing(1),
+                Rect::new(list.x, list.y, list.width, height),
+            );
+            if interactive {
+                hits.push((Rect::new(list.x, list.y, list.width, 1), Hit::Parent(index)));
+            }
+        }
+        let body_area = Rect::new(list.x, list.y + height, list.width, list.height.saturating_sub(height));
+        if interactive && body_area.height > 0 {
+            let (glyph, color) = if pane.error.is_some() { ("\u{f071}", theme.red) } else { ("\u{f07b}", theme.overlay) };
+            let body = pane.error.clone().unwrap_or_else(|| "这里空空的喵~".into());
+            let mid = Layout::vertical([Constraint::Fill(1), Constraint::Length(2), Constraint::Fill(1)])
+                .split(body_area)[1];
+            f.render_widget(
+                Paragraph::new(vec![
+                    Line::from(Span::styled(format!("{glyph}  {body}"), Style::new().fg(color))),
+                    Line::from(Span::styled("按 n 放一个新东西进来吧", Style::new().fg(theme.overlay))),
+                ])
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: true })
+                .style(Style::new().bg(theme.base)),
+                mid,
+            );
+        }
+        return;
+    }
+
+    let cursor_row = pane.cursor;
     let Pane { entries, selected, state, .. } = pane;
-    let mut rows = Vec::with_capacity(entries.len());
+    let mut rows = Vec::with_capacity(entries.len() + 1);
+    rows.push(parent_cells(theme));
     for (row_index, entry) in entries.iter().enumerate() {
         let marked = selected.contains(&entry.path);
         let bar = if row_index == cursor_row { "\u{258c}" } else { " " };
@@ -200,14 +215,21 @@ fn draw_pane(
         .style(Style::new().bg(theme.base))
         .column_spacing(1)
         .row_highlight_style(Style::new().bg(theme.surface0));
+    state.select(Some(cursor_row.min(entries.len() - 1) + 1));
     f.render_stateful_widget(table, list, state);
 
     if interactive {
         let offset = state.offset();
-        let visible = (list.height as usize).min(entries.len().saturating_sub(offset));
+        let total = entries.len() + 1;
+        let visible = (list.height as usize).min(total.saturating_sub(offset));
         for row in 0..visible {
+            let table_row = offset + row;
             let rect = Rect::new(list.x, list.y + row as u16, list.width, 1);
-            hits.push((rect, Hit::Row(index, offset + row)));
+            if table_row == 0 {
+                hits.push((rect, Hit::Parent(index)));
+            } else {
+                hits.push((rect, Hit::Row(index, table_row - 1)));
+            }
         }
     }
 }

@@ -46,23 +46,40 @@ impl App {
         }
     }
 
-    pub fn compress_selected(&mut self) {
-        let targets = self.targets();
-        if targets.is_empty() {
-            self.set_err("没有选中任何东西喵");
+    pub fn compress_cycle(&mut self, delta: isize) {
+        if let Modal::Compress(dialog) = &mut self.modal {
+            let all = archive::CompressFormat::ALL;
+            let index = all.iter().position(|format| *format == dialog.format).unwrap_or(0) as isize;
+            let next = (index + delta).rem_euclid(all.len() as isize) as usize;
+            dialog.format = all[next];
+            dialog.error = None;
+        }
+    }
+
+    pub fn apply_compress(&mut self) {
+        let modal = std::mem::replace(&mut self.modal, Modal::None);
+        let Modal::Compress(dialog) = modal else { return };
+        let stem: String = dialog.chars.iter().collect();
+        if stem.trim().is_empty() || stem.contains('/') || stem.chars().any(char::is_control) {
+            let mut dialog = dialog;
+            dialog.error = Some("这个名字不能用来做压缩包喵".into());
+            self.modal = Modal::Compress(dialog);
             return;
         }
-        let base = self.panes[self.active].path.clone();
-        match archive::compress_targz(&targets, &base) {
+        let display = archive::filename(&stem, dialog.format);
+        match archive::compress(&dialog.sources, &dialog.base, &stem, dialog.format) {
             Ok(path) => {
                 self.refresh(self.active);
                 if let Some(pos) = self.panes[self.active].entries.iter().position(|entry| entry.path == path) {
                     self.panes[self.active].set_cursor(pos);
                 }
-                let name = fsx::clean(&path.file_name().unwrap_or_default().to_string_lossy());
-                self.set_ok(format!("压缩好啦喵~ {name}"));
+                self.set_ok(format!("压缩好啦喵~ {}", fsx::clean(&display)));
             }
-            Err(err) => self.set_err(format!("压缩失败喵：{err}")),
+            Err(err) => {
+                let mut dialog = dialog;
+                dialog.error = Some(err);
+                self.modal = Modal::Compress(dialog);
+            }
         }
     }
 }

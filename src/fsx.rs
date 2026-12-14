@@ -297,6 +297,159 @@ pub fn copy_path(src: &Path, dst: &Path, overwrite: bool) -> io::Result<()> {
     Ok(())
 }
 
+pub struct Info {
+    pub name: String,
+    pub kind: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub target: Option<PathBuf>,
+    pub size: u64,
+    pub size_text: String,
+    pub mode_octal: String,
+    pub mode_text: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub owner: String,
+    pub group: String,
+    pub modified: String,
+    pub accessed: String,
+    pub created: String,
+    pub inode: u64,
+    pub links: u64,
+    pub device: u64,
+    pub blocks: u64,
+    pub block_size: u64,
+    pub children: Option<usize>,
+}
+
+pub fn info(path: &Path) -> io::Result<Info> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+
+    let link_meta = fs::symlink_metadata(path)?;
+    let meta = fs::metadata(path).unwrap_or_else(|_| link_meta.clone());
+    let file_type = link_meta.file_type();
+    let is_symlink = file_type.is_symlink();
+    let kind = if file_type.is_dir() {
+        "文件夹"
+    } else if is_symlink {
+        "符号链接"
+    } else if file_type.is_file() {
+        "普通文件"
+    } else if file_type.is_block_device() {
+        "块设备"
+    } else if file_type.is_char_device() {
+        "字符设备"
+    } else if file_type.is_fifo() {
+        "管道 / FIFO"
+    } else if file_type.is_socket() {
+        "套接字"
+    } else {
+        "未知类型"
+    };
+    let target = if is_symlink { fs::read_link(path).ok() } else { None };
+    let children = if meta.is_dir() {
+        fs::read_dir(path).ok().map(|items| items.filter_map(Result::ok).count())
+    } else {
+        None
+    };
+    let mode = meta.permissions().mode();
+    let uid = meta.uid();
+    let gid = meta.gid();
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+    Ok(Info {
+        name: clean(&name),
+        kind: kind.into(),
+        is_dir: meta.is_dir(),
+        is_symlink,
+        target,
+        size: meta.size(),
+        size_text: if meta.is_dir() { "—".into() } else { human_size(meta.size()) },
+        mode_octal: format!("{:04o}", mode & 0o7777),
+        mode_text: symbolic_mode(mode, &file_type),
+        uid,
+        gid,
+        owner: id_name("/etc/passwd", uid).unwrap_or_else(|| uid.to_string()),
+        group: id_name("/etc/group", gid).unwrap_or_else(|| gid.to_string()),
+        modified: meta.modified().map(format_time).unwrap_or_else(|_| "—".into()),
+        accessed: meta.accessed().map(format_time).unwrap_or_else(|_| "—".into()),
+        created: meta.created().map(format_time).unwrap_or_else(|_| "—".into()),
+        inode: meta.ino(),
+        links: meta.nlink(),
+        device: meta.dev(),
+        blocks: meta.blocks(),
+        block_size: meta.blksize(),
+        children,
+    })
+}
+
+fn id_name(file: &str, id: u32) -> Option<String> {
+    let text = fs::read_to_string(file).ok()?;
+    text.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.len() >= 3 && fields[2].parse::<u32>().ok() == Some(id) {
+            Some(fields[0].to_string())
+        } else {
+            None
+        }
+    })
+}
+
+fn symbolic_mode(mode: u32, file_type: &fs::FileType) -> String {
+    use std::os::unix::fs::FileTypeExt;
+    let mut out = String::with_capacity(10);
+    out.push(if file_type.is_dir() {
+        'd'
+    } else if file_type.is_symlink() {
+        'l'
+    } else if file_type.is_block_device() {
+        'b'
+    } else if file_type.is_char_device() {
+        'c'
+    } else if file_type.is_fifo() {
+        'p'
+    } else if file_type.is_socket() {
+        's'
+    } else {
+        '-'
+    });
+    for shift in [6u32, 3, 0] {
+        let bits = (mode >> shift) & 0o7;
+        out.push(if bits & 0o4 != 0 { 'r' } else { '-' });
+        out.push(if bits & 0o2 != 0 { 'w' } else { '-' });
+        let x = bits & 0o1 != 0;
+        let special = match shift {
+            6 => mode & 0o4000 != 0,
+            3 => mode & 0o2000 != 0,
+            _ => mode & 0o1000 != 0,
+        };
+        out.push(match (special, x) {
+            (false, true) => 'x',
+            (false, false) => '-',
+            (true, true) if shift == 0 => 't',
+            (true, false) if shift == 0 => 'T',
+            (true, true) => 's',
+            (true, false) => 'S',
+        });
+    }
+    out
+}
+
+fn format_time(time: SystemTime) -> String {
+    let secs = match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(duration) => duration.as_secs(),
+        Err(_) => return "—".into(),
+    };
+    let output = std::process::Command::new("date")
+        .arg("-d")
+        .arg(format!("@{secs}"))
+        .arg("+%Y-%m-%d %H:%M:%S")
+        .output();
+    match output {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        _ => format!("@{secs}"),
+    }
+}
+
 pub fn move_path(src: &Path, dst: &Path, overwrite: bool) -> io::Result<()> {
     if lexists(dst) {
         if !overwrite {

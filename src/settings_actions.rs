@@ -125,48 +125,75 @@ impl App {
     pub fn input_submit(&mut self) {
         let modal = std::mem::replace(&mut self.modal, Modal::None);
         let Modal::Input(input) = modal else { return };
-        let value = input.value().trim().to_string();
-        if value.is_empty()
-            || value == "."
-            || value == ".."
-            || value.contains('/')
-            || value.contains('\0')
-            || value.chars().any(char::is_control)
-        {
-            self.set_err("这个名字不可以喵，换一个吧");
-            self.modal = Modal::Input(input);
-            return;
-        }
         match &input.kind {
-            InputKind::NewDir | InputKind::NewFile => {
-                let path = self.panes[self.active].path.join(&value);
-                if crate::fsx::lexists(&path) {
-                    self.set_err("已经有同名的小东西啦喵");
+            InputKind::Create { dir } => {
+                let names: Vec<String> = input
+                    .value()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if names.is_empty() {
+                    self.set_err("先写一个名字吧喵~");
                     self.modal = Modal::Input(input);
                     return;
                 }
-                let is_dir = matches!(input.kind, InputKind::NewDir);
-                let result = if is_dir {
-                    std::fs::create_dir(&path)
-                } else {
-                    std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(|_| ())
-                };
-                match result {
-                    Ok(()) => {
-                        self.refresh(self.active);
-                        if let Some(pos) = self.panes[self.active].entries.iter().position(|e| e.path == path) {
-                            self.panes[self.active].set_cursor(pos);
+                if let Some(bad) = names.iter().find(|name| !valid_name(name)) {
+                    self.set_err(format!("这个名字不可以喵：{bad}"));
+                    self.modal = Modal::Input(input);
+                    return;
+                }
+                if names.len() != names.iter().collect::<std::collections::BTreeSet<_>>().len() {
+                    self.set_err("同一个名字写了两次喵");
+                    self.modal = Modal::Input(input);
+                    return;
+                }
+                let base = self.panes[self.active].path.clone();
+                if let Some(conflict) = names.iter().find(|name| crate::fsx::lexists(&base.join(name))) {
+                    self.set_err(format!("已经有同名的小东西啦：{conflict}"));
+                    self.modal = Modal::Input(input);
+                    return;
+                }
+                let mut last = None;
+                let mut failed = None;
+                for name in &names {
+                    let path = base.join(name);
+                    let result = if *dir {
+                        std::fs::create_dir(&path)
+                    } else {
+                        std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(|_| ())
+                    };
+                    match result {
+                        Ok(()) => last = Some(path),
+                        Err(err) => {
+                            failed = Some(format!("{name}: {err}"));
+                            break;
                         }
-                        let kind = if is_dir { "文件夹" } else { "文件" };
-                        self.set_ok(format!("新{kind} {value} 做好啦喵~"));
                     }
-                    Err(err) => {
-                        self.set_err(format!("建不出来喵：{err}"));
-                        self.modal = Modal::Input(input);
+                }
+                self.refresh(self.active);
+                if let Some(path) = last {
+                    if let Some(pos) = self.panes[self.active].entries.iter().position(|entry| entry.path == path) {
+                        self.panes[self.active].set_cursor(pos);
                     }
+                }
+                let kind = if *dir { "文件夹" } else { "文件" };
+                if let Some(err) = failed {
+                    self.set_err(format!("建到一半不顺利喵：{err}"));
+                } else if names.len() == 1 {
+                    self.set_ok(format!("新{kind} {} 做好啦喵~", names[0]));
+                } else {
+                    self.set_ok(format!("一次建好了 {} 个{kind}喵~", names.len()));
                 }
             }
             InputKind::Rename(src) => {
+                let value = input.value().trim().to_string();
+                if !valid_name(&value) {
+                    self.set_err("这个名字不可以喵，换一个吧");
+                    self.modal = Modal::Input(input);
+                    return;
+                }
                 let src = src.clone();
                 let Some(parent) = src.parent() else { return };
                 let target = parent.join(&value);
@@ -196,6 +223,22 @@ impl App {
         }
     }
 
+    pub fn toggle_create_mode(&mut self) {
+        if let Modal::Input(input) = &mut self.modal {
+            if let InputKind::Create { dir } = &mut input.kind {
+                *dir = !*dir;
+            }
+        }
+    }
+
+    pub fn set_create_mode(&mut self, dir: bool) {
+        if let Modal::Input(input) = &mut self.modal {
+            if matches!(input.kind, InputKind::Create { .. }) {
+                input.kind = InputKind::Create { dir };
+            }
+        }
+    }
+
     pub fn select_all(&mut self) {
         let pane = &mut self.panes[self.active];
         if pane.entries.is_empty() {
@@ -220,4 +263,13 @@ impl App {
         pane.selected.clear();
         self.set_ok("选择清空啦喵~");
     }
+}
+
+fn valid_name(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value.contains('/')
+        && !value.contains('\0')
+        && !value.chars().any(char::is_control)
 }

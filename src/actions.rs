@@ -25,20 +25,20 @@ impl App {
         let has = count > 0;
         let entries = vec![
             MenuEntry { action: MenuAction::Open, enabled: single_is_file },
+            MenuEntry { action: MenuAction::New, enabled: true },
             MenuEntry { action: MenuAction::SystemOpen, enabled: single },
-            MenuEntry { action: MenuAction::Copy, enabled: has },
-            MenuEntry { action: MenuAction::Move, enabled: has },
-            MenuEntry { action: MenuAction::Rename, enabled: single },
-            MenuEntry { action: MenuAction::Delete, enabled: has },
-            MenuEntry { action: MenuAction::NewDir, enabled: true },
-            MenuEntry { action: MenuAction::NewFile, enabled: true },
             MenuEntry { action: MenuAction::ExtractHere, enabled: has_archive },
+            MenuEntry { action: MenuAction::Detail, enabled: single },
             MenuEntry { action: MenuAction::ExtractOther, enabled: has_archive },
+            MenuEntry { action: MenuAction::Rename, enabled: single },
             MenuEntry { action: MenuAction::Compress, enabled: has },
+            MenuEntry { action: MenuAction::Copy, enabled: has },
             MenuEntry { action: MenuAction::Parent, enabled: true },
-            MenuEntry { action: MenuAction::SelectAll, enabled: has },
+            MenuEntry { action: MenuAction::Move, enabled: has },
             MenuEntry { action: MenuAction::Refresh, enabled: true },
+            MenuEntry { action: MenuAction::Delete, enabled: has },
             MenuEntry { action: MenuAction::Settings, enabled: true },
+            MenuEntry { action: MenuAction::SelectAll, enabled: has },
             MenuEntry { action: MenuAction::Quit, enabled: true },
         ];
         let cursor = entries
@@ -114,19 +114,15 @@ impl App {
         match action {
             MenuAction::Open => self.open_current(),
             MenuAction::SystemOpen => self.system_open(),
+            MenuAction::Detail => self.open_info(),
             MenuAction::Copy => self.start_transfer(TransferOp::Copy),
             MenuAction::Move => self.start_transfer(TransferOp::Move),
             MenuAction::Rename => self.rename_input(),
             MenuAction::Delete => self.delete_request(),
-            MenuAction::NewDir => {
-                self.modal = Modal::Input(Input::new(InputKind::NewDir, ""));
-            }
-            MenuAction::NewFile => {
-                self.modal = Modal::Input(Input::new(InputKind::NewFile, ""));
-            }
+            MenuAction::New => self.open_create(true),
             MenuAction::ExtractHere => self.extract_selected(false),
             MenuAction::ExtractOther => self.extract_selected(true),
-            MenuAction::Compress => self.compress_selected(),
+            MenuAction::Compress => self.open_compress(),
             MenuAction::Parent => self.go_parent(),
             MenuAction::SelectAll => self.select_all(),
             MenuAction::Refresh => {
@@ -195,6 +191,44 @@ impl App {
         if let Some(pos) = self.panes[index].entries.iter().position(|e| e.path == old) {
             self.panes[index].set_cursor(pos);
         }
+    }
+
+    pub fn open_create(&mut self, dir: bool) {
+        self.modal = Modal::Input(Input::new(InputKind::Create { dir }, ""));
+    }
+
+    pub fn open_info(&mut self) {
+        let Some(path) = self.single_target() else {
+            self.set_err("一次只看一个东西的详情喵");
+            return;
+        };
+        match fsx::info(&path) {
+            Ok(info) => self.modal = Modal::Info(InfoModal { path, scroll: 0, info: Some(info), error: None }),
+            Err(err) => self.modal = Modal::Info(InfoModal {
+                path,
+                scroll: 0,
+                info: None,
+                error: Some(format!("读不到详情喵：{err}")),
+            }),
+        }
+    }
+
+    pub fn open_compress(&mut self) {
+        let sources = self.targets();
+        if sources.is_empty() {
+            self.set_err("没有选中任何东西喵");
+            return;
+        }
+        let stem = archive::suggested_stem(&sources);
+        let chars: Vec<char> = stem.chars().collect();
+        self.modal = Modal::Compress(CompressModal {
+            sources,
+            base: self.panes[self.active].path.clone(),
+            cursor: chars.len(),
+            chars,
+            format: archive::CompressFormat::TarGz,
+            error: None,
+        });
     }
 
     pub fn rename_input(&mut self) {

@@ -30,6 +30,13 @@ pub enum Hit {
     SettingsRow(usize),
     Conflict(usize),
     Confirm(bool),
+    CreateMode(bool),
+    CompressFormat(usize),
+    CompressStart,
+    CompressCancel,
+    InfoClose,
+    InputSubmit,
+    InputCancel,
 }
 
 pub struct Message {
@@ -148,17 +155,17 @@ impl Pane {
 pub enum MenuAction {
     Open,
     SystemOpen,
+    Detail,
+    Rename,
     Copy,
     Move,
-    Rename,
     Delete,
-    NewDir,
-    NewFile,
+    SelectAll,
+    New,
     ExtractHere,
     ExtractOther,
     Compress,
     Parent,
-    SelectAll,
     Refresh,
     Settings,
     Quit,
@@ -169,15 +176,15 @@ impl MenuAction {
         match self {
             Self::Open => "编辑器打开",
             Self::SystemOpen => "系统程序打开",
+            Self::Detail => "详细信息",
             Self::Copy => "复制到对面",
             Self::Move => "移动到对面",
             Self::Rename => "重命名",
             Self::Delete => "删除",
-            Self::NewDir => "新建文件夹",
-            Self::NewFile => "新建文件",
+            Self::New => "新建文件 / 文件夹",
             Self::ExtractHere => "解压到当前",
             Self::ExtractOther => "解压到对面",
-            Self::Compress => "压缩为 tar.gz",
+            Self::Compress => "压缩…",
             Self::Parent => "上级目录",
             Self::SelectAll => "全选 / 反选",
             Self::Refresh => "刷新",
@@ -190,12 +197,12 @@ impl MenuAction {
         match self {
             Self::Open => "↵",
             Self::SystemOpen => "x",
+            Self::Detail => "i",
             Self::Copy => "c",
             Self::Move => "m",
             Self::Rename => "r",
             Self::Delete => "d",
-            Self::NewDir => "n",
-            Self::NewFile => "t",
+            Self::New => "n",
             Self::ExtractHere => "e",
             Self::ExtractOther => "E",
             Self::Compress => "z",
@@ -211,12 +218,12 @@ impl MenuAction {
         match self {
             Self::Open => "\u{f044}",
             Self::SystemOpen => "\u{f08e}",
+            Self::Detail => "\u{f05a}",
             Self::Copy => "\u{f0c5}",
             Self::Move => "\u{f0b6}",
             Self::Rename => "\u{f040}",
             Self::Delete => "\u{f1f8}",
-            Self::NewDir => "\u{f07b}",
-            Self::NewFile => "\u{f15b}",
+            Self::New => "\u{f067}",
             Self::ExtractHere => "\u{f1c6}",
             Self::ExtractOther => "\u{f410}",
             Self::Compress => "\u{f410}",
@@ -281,8 +288,7 @@ pub struct Confirm {
 }
 
 pub enum InputKind {
-    NewDir,
-    NewFile,
+    Create { dir: bool },
     Rename(PathBuf),
 }
 
@@ -296,8 +302,7 @@ pub struct Input {
 impl Input {
     pub fn new(kind: InputKind, prefill: &str) -> Self {
         let label = match &kind {
-            InputKind::NewDir => "新建文件夹名称".into(),
-            InputKind::NewFile => "新建文件名称".into(),
+            InputKind::Create { .. } => "名称（逗号分隔可以一次建多个）".into(),
             InputKind::Rename(_) => "重命名".into(),
         };
         let chars: Vec<char> = prefill.chars().collect();
@@ -346,6 +351,22 @@ impl Default for SettingsModal {
     }
 }
 
+pub struct InfoModal {
+    pub path: PathBuf,
+    pub scroll: u16,
+    pub info: Option<crate::fsx::Info>,
+    pub error: Option<String>,
+}
+
+pub struct CompressModal {
+    pub sources: Vec<PathBuf>,
+    pub base: PathBuf,
+    pub chars: Vec<char>,
+    pub cursor: usize,
+    pub format: crate::archive::CompressFormat,
+    pub error: Option<String>,
+}
+
 pub enum Modal {
     None,
     Menu(Menu),
@@ -353,6 +374,8 @@ pub enum Modal {
     Confirm(Confirm),
     Conflict(Conflict),
     Input(Input),
+    Info(InfoModal),
+    Compress(CompressModal),
     Help { scroll: u16 },
 }
 

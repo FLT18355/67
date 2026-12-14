@@ -17,7 +17,7 @@ struct Category {
 }
 
 const CATEGORIES: [Category; SETTINGS_CATEGORIES] = [
-    Category { name: "外观", sub: "配色与列表", icon: "\u{f53f}" },
+    Category { name: "外观", sub: "配色与列表", icon: "\u{f1fc}" },
     Category { name: "浏览", sub: "隐藏与排序", icon: "\u{f0ca}" },
     Category { name: "操作", sub: "文件与编辑器", icon: "\u{f085}" },
     Category { name: "关于", sub: "版本与信息", icon: "\u{f05a}" },
@@ -251,7 +251,7 @@ fn draw_panel(
     }
     let options = option_defs(modal.category);
     let mut y = inner.y + 4;
-    for (index, (label, desc)) in options.iter().enumerate() {
+    for (index, (icon, label, desc)) in options.iter().enumerate() {
         let height = 3u16;
         if y + height > inner.bottom() {
             break;
@@ -268,7 +268,8 @@ fn draw_panel(
         }
         f.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(format!("  {}", label), Style::new().fg(theme.text).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("  {icon} "), Style::new().fg(theme.accent2)),
+                Span::styled(*label, Style::new().fg(theme.text).add_modifier(Modifier::BOLD)),
             ]))
             .style(Style::new().bg(bg)),
             Rect::new(rect.x, rect.y, rect.width.saturating_sub(16), 1),
@@ -345,20 +346,20 @@ fn draw_preview(f: &mut Frame, area: Rect, theme: Theme) {
     }
 }
 
-fn option_defs(category: usize) -> Vec<(&'static str, &'static str)> {
+fn option_defs(category: usize) -> Vec<(&'static str, &'static str, &'static str)> {
     match category {
         0 => vec![
-            ("配色主题", "Catppuccin 家族与紫糖，左右切换立刻生效"),
-            ("显示大小与时间", "列表里显示体积和修改时间两列"),
+            ("\u{f1fc}", "配色主题", "Catppuccin 家族与紫糖，左右切换立刻生效"),
+            ("\u{f0ce}", "显示大小与时间", "列表里显示体积和修改时间两列"),
         ],
         1 => vec![
-            ("显示隐藏文件", "把以 . 开头的小秘密也放出来"),
-            ("排序方式", "窗格里的排队规则"),
-            ("文件夹优先", "文件夹永远排在文件前面"),
+            ("\u{f06e}", "显示隐藏文件", "把以 . 开头的小秘密也放出来"),
+            ("\u{f0dc}", "排序方式", "窗格里的排队规则"),
+            ("\u{f07b}", "文件夹优先", "文件夹永远排在文件前面"),
         ],
         2 => vec![
-            ("删除前确认", "给手滑加一层小猫垫"),
-            ("默认编辑器", "来自 $VISUAL / $EDITOR，用来打开文件"),
+            ("\u{f071}", "删除前确认", "给手滑加一层小猫垫"),
+            ("\u{f044}", "默认编辑器", "来自 $VISUAL / $EDITOR，用来打开文件"),
         ],
         _ => Vec::new(),
     }
