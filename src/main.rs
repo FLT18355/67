@@ -72,6 +72,8 @@ impl Tui {
             EnableMouseCapture,
             EnableBracketedPaste
         )?;
+        // 重新进入备用屏后 ratatui 还记着旧画面，必须清空缓存再整屏重画喵~
+        self.terminal.clear()?;
         Ok(())
     }
 }
@@ -212,7 +214,10 @@ fn run_viewer(path: &Path, mode: GraphicsMode) -> io::Result<()> {
     enable_raw_mode()?;
     let result = draw_viewer(path, mode);
     let mut out = io::stdout();
-    let _ = execute!(out, Show, LeaveAlternateScreen);
+    // 先把 Kitty 图形删掉再离开备用屏，免得图片残留在主界面上喵~
+    let _ = write!(out, "\x1b_Ga=d\x1b\\");
+    let _ = out.flush();
+    let _ = execute!(out, Clear(ClearType::All), Show, LeaveAlternateScreen);
     let _ = disable_raw_mode();
     result
 }
@@ -221,6 +226,8 @@ fn draw_viewer(path: &Path, mode: GraphicsMode) -> io::Result<()> {
     let mut out = io::stdout();
     let (width, height) = ratatui::crossterm::terminal::size()?;
     execute!(out, EnterAlternateScreen, Clear(ClearType::All), MoveTo(0, 0), Hide)?;
+    // 上一次看图如果异常退出，Kitty 图形可能还挂着，先进来清一遍喵~
+    write!(out, "\x1b_Ga=d\x1b\\")?;
     let name = fsx::clean(&path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
     let limit = width.saturating_sub(28) as usize;
     let shown = if name.chars().count() > limit && limit > 1 {

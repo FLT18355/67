@@ -173,6 +173,8 @@ export EDITOR=vim
 
 ## 退出后自动 cd
 
+完整说明见 [`doc/cwd-file.md`](doc/cwd-file.md)。
+
 程序本身不能修改父 shell 的当前目录，推荐用一个小函数包一层：
 
 ```bash
