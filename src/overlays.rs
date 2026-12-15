@@ -43,6 +43,7 @@ pub fn draw_modal(f: &mut Frame, app: &mut App, area: Rect, theme: Theme) {
         Modal::Bookmarks(bookmarks) => {
             draw_bookmarks(f, bookmarks, &app.settings.bookmarks, area, theme, &mut app.hits)
         }
+        Modal::Chmod(chmod) => popups::draw_chmod(f, chmod, area, theme, &mut app.hits),
         Modal::Help { scroll } => draw_help(f, *scroll, area, theme),
     }
 }
@@ -188,7 +189,7 @@ fn draw_menu(
 fn action_color(action: MenuAction, theme: Theme) -> Color {
     match action {
         MenuAction::Open | MenuAction::New => theme.green,
-        MenuAction::View => theme.accent2,
+        MenuAction::View | MenuAction::Chmod => theme.accent2,
         MenuAction::Bookmarks | MenuAction::BookmarkAdd => theme.teal,
         MenuAction::SystemOpen => theme.blue,
         MenuAction::Detail => theme.teal,
@@ -202,11 +203,11 @@ fn action_color(action: MenuAction, theme: Theme) -> Color {
     }
 }
 
-const HELP: [(&str, &str); 24] = [
+const HELP: [(&str, &str); 25] = [
     ("↑↓ / jk", "上下浏览"),
     ("Enter / l", "编辑文件、进入文件夹 / 压缩包"),
     ("v", "全屏看图（图片文件）"),
-    ("b / B", "打开书签 / 收藏当前目录"),
+    ("b / B", "书签（Ctrl+t 改分类）/ 收藏"),
     ("/", "搜索当前目录 / 递归搜索"),
     ("搜索中 Tab", "切换当前目录 / 递归范围"),
     ("Backspace / h", "回到上级目录 / 离开压缩包"),
@@ -217,6 +218,7 @@ const HELP: [(&str, &str); 24] = [
     ("n / t", "批量新建文件夹 / 文件"),
     ("i", "详细信息 / 多选汇总"),
     ("r", "重命名"),
+    ("p", "编辑权限（rwx 权限位）"),
     ("d", "删除"),
     ("x", "交给系统程序打开"),
     ("e / E", "解压到当前 / 对面窗格"),
@@ -472,10 +474,15 @@ fn highlight(text: &str, needle: &str, theme: Theme) -> Vec<Span<'static>> {
     }
 }
 
+enum BookLine {
+    Header(String),
+    Entry(usize, usize),
+}
+
 fn draw_bookmarks(
     f: &mut Frame,
     bookmarks: &BookmarksModal,
-    paths: &[std::path::PathBuf],
+    paths: &[Bookmark],
     area: Rect,
     theme: Theme,
     hits: &mut Vec<(Rect, Hit)>,
@@ -485,7 +492,7 @@ fn draw_bookmarks(
     let rect = centered(area, width, height);
     shadow(f, rect, area, theme);
     f.render_widget(Clear, rect);
-    let foot = Line::from(" ↑↓ 选择 · Enter 跳转 · Ctrl+d 删除 · Esc 关闭 ")
+    let foot = Line::from(" ↑↓ · Enter 跳转 · Ctrl+t 分类 · Ctrl+d 删除 · Esc ")
         .alignment(Alignment::Right)
         .style(Style::new().fg(theme.overlay));
     let block = dialog_block("书签", theme, theme.accent2).title_bottom(foot);
@@ -540,13 +547,7 @@ fn draw_bookmarks(
     }
 
     let query = bookmarks.chars.iter().collect::<String>();
-    let needle = query.to_lowercase();
-    let matches: Vec<usize> = paths
-        .iter()
-        .enumerate()
-        .filter(|(_, path)| needle.is_empty() || path.to_string_lossy().to_lowercase().contains(&needle))
-        .map(|(index, _)| index)
-        .collect();
+    let matches = bookmark_filter(paths, &query);
     let selected = bookmarks.selected.min(matches.len().saturating_sub(1));
 
     if matches.is_empty() {
@@ -562,44 +563,84 @@ fn draw_bookmarks(
             Rect::new(inner.x, list_y + (list_height / 3) as u16, inner.width, 1),
         );
     } else {
-        let mut offset = selected.saturating_sub(list_height.saturating_sub(1));
-        offset = offset.min(matches.len().saturating_sub(list_height));
-        for (row, position) in (offset..matches.len()).take(list_height).enumerate() {
-            let full_index = matches[position];
-            let path = &paths[full_index];
-            let name = fsx::clean(&pretty_path(path));
-            let is_selected = position == selected;
-            let bg = if is_selected { theme.surface0 } else { theme.base };
+        let mut display: Vec<BookLine> = Vec::new();
+        let mut previous: Option<String> = None;
+        for (position, full_index) in matches.iter().enumerate() {
+            let bookmark = &paths[*full_index];
+            if previous.as_deref() != Some(bookmark.category.as_str()) {
+                display.push(BookLine::Header(bookmark.category.clone()));
+                previous = Some(bookmark.category.clone());
+            }
+            display.push(BookLine::Entry(*full_index, position));
+        }
+        let selected_line = display
+            .iter()
+            .position(|line| matches!(line, BookLine::Entry(_, position) if *position == selected))
+            .unwrap_or(0);
+        let mut offset = selected_line.saturating_sub(list_height.saturating_sub(1));
+        offset = offset.min(display.len().saturating_sub(list_height));
+        for (row, line) in display.iter().skip(offset).take(list_height).enumerate() {
             let row_rect = Rect::new(inner.x, list_y + row as u16, inner.width, 1);
-            f.render_widget(Block::new().style(Style::new().bg(bg)), row_rect);
-            let marker = if is_selected { "▌ " } else { "  " };
-            let is_dir = path.is_dir();
-            let (icon, color) = if is_dir {
-                (fsx::glyph(fsx::Kind::Dir), theme.blue)
-            } else if fsx::is_image(path) {
-                (fsx::glyph(fsx::Kind::Image), theme.accent2)
-            } else {
-                (fsx::glyph(fsx::Kind::Text), theme.subtext)
-            };
-            let mut spans = vec![
-                Span::styled(marker, Style::new().fg(theme.accent2)),
-                Span::styled(format!("{icon}  "), Style::new().fg(color)),
-            ];
-            spans.extend(highlight(&name, &query, theme));
-            f.render_widget(
-                Paragraph::new(Line::from(spans)).style(Style::new().bg(bg)),
-                row_rect,
-            );
-            hits.push((row_rect, Hit::Bookmark(full_index)));
+            match line {
+                BookLine::Header(category) => {
+                    f.render_widget(
+                        Paragraph::new(Line::from(vec![
+                            Span::raw("  "),
+                            Span::styled("▸ ", Style::new().fg(theme.accent2)),
+                            Span::styled(category.clone(), Style::new().fg(theme.accent2).add_modifier(Modifier::BOLD)),
+                            Span::styled(
+                                format!("  {}", matches.iter().filter(|index| paths[**index].category == *category).count()),
+                                Style::new().fg(theme.overlay),
+                            ),
+                        ]))
+                        .style(Style::new().bg(theme.mantle)),
+                        row_rect,
+                    );
+                }
+                BookLine::Entry(full_index, position) => {
+                    let bookmark = &paths[*full_index];
+                    let name = fsx::clean(&pretty_path(&bookmark.path));
+                    let is_selected = *position == selected;
+                    let bg = if is_selected { theme.surface0 } else { theme.base };
+                    f.render_widget(Block::new().style(Style::new().bg(bg)), row_rect);
+                    let marker = if is_selected { "▌ " } else { "  " };
+                    let is_dir = bookmark.path.is_dir();
+                    let (icon, color) = if is_dir {
+                        (fsx::glyph(fsx::Kind::Dir), theme.blue)
+                    } else if fsx::is_image(&bookmark.path) {
+                        (fsx::glyph(fsx::Kind::Image), theme.accent2)
+                    } else {
+                        (fsx::glyph(fsx::Kind::Text), theme.subtext)
+                    };
+                    let mut spans = vec![
+                        Span::styled(marker, Style::new().fg(theme.accent2)),
+                        Span::styled(format!("{icon}  "), Style::new().fg(color)),
+                    ];
+                    spans.extend(highlight(&name, &query, theme));
+                    f.render_widget(
+                        Paragraph::new(Line::from(spans)).style(Style::new().bg(bg)),
+                        row_rect,
+                    );
+                    hits.push((row_rect, Hit::Bookmark(*full_index)));
+                }
+            }
         }
     }
 
     let status = if paths.is_empty() {
         "  0 个书签".to_string()
-    } else if matches.len() == paths.len() {
-        format!("  {} 个书签", paths.len())
     } else {
-        format!("  {} / {} 个书签", matches.len(), paths.len())
+        let mut categories: Vec<&str> = Vec::new();
+        for bookmark in paths {
+            if !categories.contains(&bookmark.category.as_str()) {
+                categories.push(&bookmark.category);
+            }
+        }
+        if matches.len() == paths.len() {
+            format!("  {} 个书签 · {} 个分类", paths.len(), categories.len())
+        } else {
+            format!("  {} / {} 个书签 · {} 个分类", matches.len(), paths.len(), categories.len())
+        }
     };
     f.render_widget(
         Paragraph::new(Span::styled(status, Style::new().fg(theme.overlay)))

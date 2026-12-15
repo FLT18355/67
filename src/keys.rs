@@ -21,6 +21,7 @@ impl App {
             Modal::Search(_) => 9,
             Modal::MultiInfo(_) => 10,
             Modal::Bookmarks(_) => 11,
+            Modal::Chmod(_) => 12,
         };
         match mode {
             0 => self.key_main(key),
@@ -34,7 +35,8 @@ impl App {
             8 => self.key_compress(key),
             9 => self.key_search(key),
             10 => self.key_multi_info(key),
-            _ => self.key_bookmarks(key),
+            11 => self.key_bookmarks(key),
+            _ => self.key_chmod(key),
         }
     }
 
@@ -46,6 +48,7 @@ impl App {
             KeyCode::Char('b') if !ctrl => self.open_bookmarks(),
             KeyCode::Char('B') => self.bookmark_add(),
             KeyCode::Char('v') if !ctrl => self.view_image(),
+            KeyCode::Char('p') if !ctrl => self.open_chmod(),
             KeyCode::Tab => self.active = self.other(),
             KeyCode::Left | KeyCode::Right => self.active = self.other(),
             KeyCode::Up | KeyCode::Char('k') if !ctrl => self.panes[self.active].cursor_by(-1),
@@ -356,11 +359,35 @@ impl App {
                 bookmarks.selected = 0;
             }
             KeyCode::Char('d') if ctrl => self.bookmark_delete(),
+            KeyCode::Char('t') if ctrl => self.bookmark_edit_category(),
             KeyCode::Char(ch) if !ctrl => {
                 bookmarks.chars.insert(bookmarks.cursor, ch);
                 bookmarks.cursor += 1;
                 bookmarks.selected = 0;
             }
+            _ => {}
+        }
+    }
+
+    fn key_chmod(&mut self, key: KeyEvent) {
+        let Modal::Chmod(chmod) = &mut self.modal else { return };
+        match key.code {
+            KeyCode::Esc => self.modal = Modal::None,
+            KeyCode::Enter => self.chmod_apply(),
+            KeyCode::Left => {
+                if chmod.cursor % 3 > 0 {
+                    chmod.cursor -= 1;
+                }
+            }
+            KeyCode::Right => {
+                if chmod.cursor % 3 < 2 {
+                    chmod.cursor += 1;
+                }
+            }
+            KeyCode::Up => chmod.cursor = chmod.cursor.saturating_sub(3),
+            KeyCode::Down => chmod.cursor = (chmod.cursor + 3).min(8),
+            KeyCode::Char(' ') => self.chmod_toggle(),
+            KeyCode::Char('r') => self.chmod_toggle_recursive(),
             _ => {}
         }
     }

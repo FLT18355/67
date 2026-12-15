@@ -23,6 +23,7 @@ impl App {
         let single_is_file = single && targets.first().is_some_and(|path| !path.is_dir());
         let single_image = single && targets.first().is_some_and(|path| !path.is_dir() && fsx::is_image(path));
         let has_archive = targets.iter().any(|path| archive::is_archive(path));
+        let in_archive = pane.archive.is_some();
         let has = count > 0;
         let entries = vec![
             MenuEntry { action: MenuAction::Open, enabled: single_is_file },
@@ -31,6 +32,7 @@ impl App {
             MenuEntry { action: MenuAction::SystemOpen, enabled: single },
             MenuEntry { action: MenuAction::ExtractHere, enabled: has_archive },
             MenuEntry { action: MenuAction::Detail, enabled: has },
+            MenuEntry { action: MenuAction::Chmod, enabled: has && !in_archive },
             MenuEntry { action: MenuAction::ExtractOther, enabled: has_archive },
             MenuEntry { action: MenuAction::Rename, enabled: single },
             MenuEntry { action: MenuAction::Compress, enabled: has },
@@ -131,6 +133,7 @@ impl App {
             MenuAction::Parent => self.go_parent(),
             MenuAction::Bookmarks => self.open_bookmarks(),
             MenuAction::BookmarkAdd => self.bookmark_add(),
+            MenuAction::Chmod => self.open_chmod(),
             MenuAction::SelectAll => self.select_all(),
             MenuAction::Refresh => {
                 self.reload_all();
@@ -432,16 +435,10 @@ impl App {
 
     pub fn bookmark_matches(&self) -> Vec<usize> {
         let query = match &self.modal {
-            Modal::Bookmarks(bookmarks) => bookmarks.chars.iter().collect::<String>().to_lowercase(),
+            Modal::Bookmarks(bookmarks) => bookmarks.chars.iter().collect::<String>(),
             _ => String::new(),
         };
-        self.settings
-            .bookmarks
-            .iter()
-            .enumerate()
-            .filter(|(_, path)| query.is_empty() || path.to_string_lossy().to_lowercase().contains(&query))
-            .map(|(index, _)| index)
-            .collect()
+        bookmark_filter(&self.settings.bookmarks, &query)
     }
 
     pub fn bookmark_add(&mut self) {
@@ -454,12 +451,13 @@ impl App {
         if targets.is_empty() {
             targets.push(pane.path.clone());
         }
+        let category = self.bookmark_category.clone();
         let mut added = 0;
         for path in targets {
-            if self.settings.bookmarks.iter().any(|item| item == &path) {
+            if self.settings.bookmarks.iter().any(|item| item.path == path) {
                 continue;
             }
-            self.settings.bookmarks.push(path);
+            self.settings.bookmarks.push(Bookmark { path, category: category.clone() });
             added += 1;
         }
         if added == 0 {
@@ -467,7 +465,7 @@ impl App {
             return;
         }
         self.save_config();
-        self.set_ok(format!("收藏了 {added} 个书签喵~"));
+        self.set_ok(format!("收藏了 {added} 个书签喵~ 分类：{category}"));
     }
 
     pub fn bookmark_move(&mut self, delta: isize) {
@@ -483,24 +481,13 @@ impl App {
     pub fn bookmark_apply(&mut self) {
         let modal = std::mem::replace(&mut self.modal, Modal::None);
         let Modal::Bookmarks(bookmarks) = modal else { return };
-        let matches = match &self.modal {
-            _ => self
-                .settings
-                .bookmarks
-                .iter()
-                .enumerate()
-                .filter(|(_, path)| {
-                    let query = bookmarks.chars.iter().collect::<String>().to_lowercase();
-                    query.is_empty() || path.to_string_lossy().to_lowercase().contains(&query)
-                })
-                .map(|(index, _)| index)
-                .collect::<Vec<_>>(),
-        };
+        let query = bookmarks.chars.iter().collect::<String>();
+        let matches = bookmark_filter(&self.settings.bookmarks, &query);
         let Some(index) = matches.get(bookmarks.selected).copied() else {
             self.set_err("还没有这个书签喵");
             return;
         };
-        let path = self.settings.bookmarks[index].clone();
+        let path = self.settings.bookmarks[index].path.clone();
         if !crate::fsx::lexists(&path) {
             self.set_err(format!("书签指向的东西不见啦：{}", path.display()));
             return;
@@ -512,14 +499,8 @@ impl App {
     pub fn bookmark_delete(&mut self) {
         let matches = match &self.modal {
             Modal::Bookmarks(bookmarks) => {
-                let query = bookmarks.chars.iter().collect::<String>().to_lowercase();
-                self.settings
-                    .bookmarks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, path)| query.is_empty() || path.to_string_lossy().to_lowercase().contains(&query))
-                    .map(|(index, _)| index)
-                    .collect::<Vec<_>>()
+                let query = bookmarks.chars.iter().collect::<String>();
+                bookmark_filter(&self.settings.bookmarks, &query)
             }
             _ => return,
         };
@@ -529,13 +510,43 @@ impl App {
         };
         let Some(index) = matches.get(selected).copied() else { return };
         if index < self.settings.bookmarks.len() {
-            let path = self.settings.bookmarks.remove(index);
+            let bookmark = self.settings.bookmarks.remove(index);
             self.save_config();
             if let Modal::Bookmarks(bookmarks) = &mut self.modal {
                 bookmarks.selected = bookmarks.selected.min(self.settings.bookmarks.len().saturating_sub(1));
             }
-            self.set_ok(format!("把书签移走啦喵~ {}", crate::ui::pretty_path(&path)));
+            self.set_ok(format!("把书签移走啦喵~ {}", crate::ui::pretty_path(&bookmark.path)));
         }
+    }
+
+    pub fn bookmark_edit_category(&mut self) {
+        let index = {
+            let matches = self.bookmark_matches();
+            let Modal::Bookmarks(bookmarks) = &self.modal else { return };
+            matches.get(bookmarks.selected).copied()
+        };
+        let Some(index) = index else { return };
+        let Some(bookmark) = self.settings.bookmarks.get(index) else { return };
+        let category = bookmark.category.clone();
+        self.modal = Modal::Input(Input::new(InputKind::BookmarkCategory { index }, &category));
+    }
+
+    pub fn bookmark_set_category(&mut self, index: usize, category: &str) {
+        let category = if category.trim().is_empty() {
+            DEFAULT_BOOKMARK_CATEGORY.to_string()
+        } else {
+            category.trim().to_string()
+        };
+        let Some(bookmark) = self.settings.bookmarks.get_mut(index) else { return };
+        bookmark.category = category.clone();
+        self.bookmark_category = category.clone();
+        self.save_config();
+        let selected = bookmark_filter(&self.settings.bookmarks, "")
+            .iter()
+            .position(|item| *item == index)
+            .unwrap_or(0);
+        self.modal = Modal::Bookmarks(BookmarksModal { chars: Vec::new(), cursor: 0, selected });
+        self.set_ok(format!("分类改成「{category}」啦喵~"));
     }
 
     pub fn bookmark_select_index(&mut self, index: usize) {
@@ -544,6 +555,94 @@ impl App {
             if let Modal::Bookmarks(bookmarks) = &mut self.modal {
                 bookmarks.selected = position;
             }
+        }
+    }
+
+    pub fn open_chmod(&mut self) {
+        if self.panes[self.active].archive.is_some() {
+            self.set_err("压缩包里先不改权限啦喵");
+            return;
+        }
+        let paths = self.targets();
+        if paths.is_empty() {
+            self.set_err("没有选中任何东西喵");
+            return;
+        }
+        let mut mode = if paths[0].is_dir() { 0o755 } else { 0o644 };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(&paths[0]) {
+                mode = meta.permissions().mode() & 0o777;
+            }
+        }
+        self.modal = Modal::Chmod(ChmodModal { paths, mode, cursor: 0, recursive: false });
+        self.set_ok("空格切换权限位，Enter 应用喵~");
+    }
+
+    pub fn chmod_toggle(&mut self) {
+        if let Modal::Chmod(chmod) = &mut self.modal {
+            chmod.mode ^= 1 << (8 - chmod.cursor.min(8));
+        }
+    }
+
+    pub fn chmod_toggle_recursive(&mut self) {
+        if let Modal::Chmod(chmod) = &mut self.modal {
+            chmod.recursive = !chmod.recursive;
+        }
+    }
+
+    pub fn chmod_apply(&mut self) {
+        let modal = std::mem::replace(&mut self.modal, Modal::None);
+        let Modal::Chmod(chmod) = modal else { return };
+        let mode = chmod.mode & 0o777;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut done = 0usize;
+            let mut failed = 0usize;
+            let mut last_error = None;
+            for path in &chmod.paths {
+                let mut stack = vec![path.clone()];
+                if chmod.recursive && path.is_dir() {
+                    while let Some(item) = stack.pop() {
+                        match std::fs::set_permissions(&item, std::fs::Permissions::from_mode(mode)) {
+                            Ok(()) => done += 1,
+                            Err(err) => {
+                                failed += 1;
+                                last_error = Some(format!("{}: {err}", item.display()));
+                            }
+                        }
+                        if let Ok(entries) = std::fs::read_dir(&item) {
+                            for entry in entries.flatten() {
+                                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                                    stack.push(entry.path());
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    match std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)) {
+                        Ok(()) => done += 1,
+                        Err(err) => {
+                            failed += 1;
+                            last_error = Some(format!("{}: {err}", path.display()));
+                        }
+                    }
+                }
+            }
+            self.reload_all();
+            if failed == 0 {
+                self.set_ok(format!("权限改成 {:03o} 啦喵~ 共 {done} 项", mode));
+            } else {
+                let detail = last_error.unwrap_or_default();
+                self.set_err(format!("有 {failed} 项没改成喵：{detail}"));
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = chmod.paths;
+            self.set_err("这个平台暂时改不了权限喵");
         }
     }
 

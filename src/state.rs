@@ -81,6 +81,37 @@ impl Message {
 }
 
 #[derive(Clone)]
+pub struct Bookmark {
+    pub path: PathBuf,
+    pub category: String,
+}
+
+pub const DEFAULT_BOOKMARK_CATEGORY: &str = "默认";
+
+pub fn bookmark_filter(bookmarks: &[Bookmark], query: &str) -> Vec<usize> {
+    let needle = query.to_lowercase();
+    let mut indices: Vec<usize> = bookmarks
+        .iter()
+        .enumerate()
+        .filter(|(_, bookmark)| {
+            needle.is_empty()
+                || bookmark.path.to_string_lossy().to_lowercase().contains(&needle)
+                || bookmark.category.to_lowercase().contains(&needle)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    indices.sort_by(|left, right| {
+        let a = &bookmarks[*left];
+        let b = &bookmarks[*right];
+        a.category
+            .to_lowercase()
+            .cmp(&b.category.to_lowercase())
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    indices
+}
+
+#[derive(Clone)]
 pub struct SettingsData {
     pub show_hidden: bool,
     pub theme: usize,
@@ -90,7 +121,7 @@ pub struct SettingsData {
     pub show_meta: bool,
     pub graphics: GraphicsMode,
     pub icons: fsx::IconRules,
-    pub bookmarks: Vec<PathBuf>,
+    pub bookmarks: Vec<Bookmark>,
 }
 
 impl Default for SettingsData {
@@ -122,6 +153,7 @@ pub struct Pane {
     pub error: Option<String>,
     pub offset: usize,
     pub archive: Option<ArchiveView>,
+    pub git: Option<fsx::GitStatus>,
 }
 
 impl Pane {
@@ -134,6 +166,7 @@ impl Pane {
             error: None,
             offset: 0,
             archive: None,
+            git: None,
         }
     }
 
@@ -176,6 +209,22 @@ impl Pane {
             .and_then(|path| self.entries.iter().position(|e| e.path == path))
             .unwrap_or(0);
         self.set_cursor(index);
+        let git = if self.archive.is_none() { fsx::git_status(&self.path) } else { None };
+        for entry in &mut self.entries {
+            entry.git = git.as_ref().and_then(|status| {
+                status
+                    .files
+                    .iter()
+                    .find(|file| file.abs == entry.path)
+                    .map(|file| file.code.clone())
+                    .or_else(|| {
+                        entry.is_dir.then(|| {
+                            status.files.iter().any(|file| file.abs.starts_with(&entry.path)).then(|| "•".to_string())
+                        })?
+                    })
+            });
+        }
+        self.git = git;
     }
 
     pub fn set_cursor(&mut self, index: usize) {
@@ -228,6 +277,7 @@ pub enum MenuAction {
     Parent,
     Bookmarks,
     BookmarkAdd,
+    Chmod,
     Refresh,
     Settings,
     Quit,
@@ -251,6 +301,7 @@ impl MenuAction {
             Self::Parent => "上级目录",
             Self::Bookmarks => "书签",
             Self::BookmarkAdd => "收藏当前目录",
+            Self::Chmod => "权限编辑",
             Self::SelectAll => "全选 / 反选",
             Self::Refresh => "刷新",
             Self::Settings => "设置",
@@ -275,6 +326,7 @@ impl MenuAction {
             Self::Parent => "h",
             Self::Bookmarks => "b",
             Self::BookmarkAdd => "B",
+            Self::Chmod => "p",
             Self::SelectAll => "a",
             Self::Refresh => "F5",
             Self::Settings => "F2",
@@ -299,6 +351,7 @@ impl MenuAction {
             Self::Parent => "\u{f062}",
             Self::Bookmarks => "\u{f02e}",
             Self::BookmarkAdd => "\u{f02e}",
+            Self::Chmod => "\u{f023}",
             Self::SelectAll => "\u{f046}",
             Self::Refresh => "\u{f021}",
             Self::Settings => "\u{f013}",
@@ -361,6 +414,7 @@ pub struct Confirm {
 pub enum InputKind {
     Create { dir: bool },
     Rename(PathBuf),
+    BookmarkCategory { index: usize },
 }
 
 pub struct Input {
@@ -375,6 +429,7 @@ impl Input {
         let label = match &kind {
             InputKind::Create { .. } => "名称（逗号分隔可以一次建多个）".into(),
             InputKind::Rename(_) => "重命名".into(),
+            InputKind::BookmarkCategory { .. } => "书签分类（留空就是默认）".into(),
         };
         let chars: Vec<char> = prefill.chars().collect();
         Self { kind, label, cursor: chars.len(), chars }
@@ -450,6 +505,13 @@ pub struct BookmarksModal {
     pub selected: usize,
 }
 
+pub struct ChmodModal {
+    pub paths: Vec<PathBuf>,
+    pub mode: u32,
+    pub cursor: usize,
+    pub recursive: bool,
+}
+
 pub struct SearchModal {
     pub base: PathBuf,
     pub label: String,
@@ -475,6 +537,7 @@ pub enum Modal {
     Search(SearchModal),
     MultiInfo(MultiInfoModal),
     Bookmarks(BookmarksModal),
+    Chmod(ChmodModal),
     Help { scroll: u16 },
 }
 
@@ -491,6 +554,7 @@ pub struct App {
     pub config_path: Option<PathBuf>,
     pub editor: Option<PathBuf>,
     pub viewer: Option<PathBuf>,
+    pub bookmark_category: String,
 }
 
 pub const SETTINGS_CATEGORIES: usize = 4;
@@ -539,6 +603,7 @@ impl App {
             config_path: config_path(),
             editor: None,
             viewer: None,
+            bookmark_category: DEFAULT_BOOKMARK_CATEGORY.into(),
         }
     }
 
@@ -631,9 +696,24 @@ impl App {
         for (name, icon) in &s.icons.dirs {
             text.push_str(&format!("\"{name}/\" = \"{}\"\n", escape_icon(icon)));
         }
-        text.push_str("\n[bookmarks]\n");
-        for (index, path) in s.bookmarks.iter().enumerate() {
-            text.push_str(&format!("{} = \"{}\"\n", index + 1, escape_icon(&path.to_string_lossy())));
+        if s.bookmarks.is_empty() {
+            text.push_str("\n[bookmarks]\n");
+        }
+        let mut categories: Vec<&str> = Vec::new();
+        for bookmark in &s.bookmarks {
+            if !categories.contains(&bookmark.category.as_str()) {
+                categories.push(&bookmark.category);
+            }
+        }
+        for category in categories {
+            text.push_str(&format!("\n[bookmarks.\"{}\"]\n", escape_icon(category)));
+            for (index, bookmark) in s.bookmarks.iter().filter(|b| b.category == category).enumerate() {
+                text.push_str(&format!(
+                    "{} = \"{}\"\n",
+                    index + 1,
+                    escape_icon(&bookmark.path.to_string_lossy())
+                ));
+            }
         }
         if let Ok(mut file) = std::fs::File::create(path) {
             let _ = file.write_all(text.as_bytes());
@@ -699,10 +779,17 @@ fn load_config() -> SettingsData {
             }
             continue;
         }
-        if section == "bookmarks" {
+        if section == "bookmarks" || section.starts_with("bookmarks.") {
             let path = decode_icon(value);
-            if !path.is_empty() && !data.bookmarks.iter().any(|item| item == Path::new(&path)) {
-                data.bookmarks.push(PathBuf::from(path));
+            let category = if section == "bookmarks" {
+                DEFAULT_BOOKMARK_CATEGORY.to_string()
+            } else {
+                let name = section["bookmarks.".len()..].trim().trim_matches('"');
+                let name = decode_icon(name);
+                if name.is_empty() { DEFAULT_BOOKMARK_CATEGORY.to_string() } else { name }
+            };
+            if !path.is_empty() && !data.bookmarks.iter().any(|item| item.path == Path::new(&path)) {
+                data.bookmarks.push(Bookmark { path: PathBuf::from(path), category });
             }
             continue;
         }

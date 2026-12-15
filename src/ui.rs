@@ -76,8 +76,16 @@ fn draw_pane(
 ) {
     let border = if active { theme.accent } else { theme.surface1 };
     let path = pane.display_path();
-    let max_path = area.width.saturating_sub(6);
-    let title = Line::from(vec![
+    let git = pane.git.as_ref().map(|git| {
+        let color = if git.dirty() { theme.peach } else { theme.green };
+        (git.badge(), color)
+    });
+    let git_width = git
+        .as_ref()
+        .map(|(text, _)| Line::from(text.as_str()).width() as u16 + 2)
+        .unwrap_or(0);
+    let max_path = area.width.saturating_sub(6 + git_width);
+    let mut title_spans = vec![
         Span::raw(" "),
         Span::styled(
             if active { "\u{f0da} " } else { "\u{f0c8} " },
@@ -87,8 +95,13 @@ fn draw_pane(
             fit_path(&path, max_path),
             Style::new().fg(if active { theme.text } else { theme.subtext }).add_modifier(Modifier::BOLD),
         ),
-        Span::raw(" "),
-    ]);
+    ];
+    if let Some((text, color)) = git {
+        title_spans.push(Span::styled(format!("  {text} "), Style::new().fg(color)));
+    } else {
+        title_spans.push(Span::raw(" "));
+    }
+    let title = Line::from(title_spans);
     let foot = Line::from(vec![
         Span::styled(format!(" {} 项 ", pane.entries.len()), Style::new().fg(theme.overlay)),
         Span::styled("· ", Style::new().fg(theme.surface2)),
@@ -115,13 +128,17 @@ fn draw_pane(
     let width = list.width;
     let show_age = show_meta && width >= 42;
     let show_size = show_meta && width >= 28;
-    let constraints = if show_age {
+    let has_git = pane.git.is_some();
+    let mut constraints = if show_age {
         vec![Constraint::Length(2), Constraint::Min(6), Constraint::Length(6), Constraint::Length(5)]
     } else if show_size {
         vec![Constraint::Length(2), Constraint::Min(6), Constraint::Length(6)]
     } else {
         vec![Constraint::Length(2), Constraint::Min(4)]
     };
+    if has_git {
+        constraints.push(Constraint::Length(2));
+    }
     let parent_cells = |theme: Theme| {
         let mut cells = vec![
             Cell::from(Span::styled(" ", Style::new())),
@@ -136,6 +153,9 @@ fn draw_pane(
         }
         if show_age {
             cells.push(Cell::from(Line::from(Span::styled("—", Style::new().fg(theme.overlay))).right_aligned()));
+        }
+        if has_git {
+            cells.push(Cell::from("  "));
         }
         Row::new(cells)
     };
@@ -194,17 +214,17 @@ fn draw_pane(
                 Style::new().fg(file_color(entry.kind, theme)),
             ),
             Span::raw(" "),
-            Span::styled(
-                entry.name.as_str(),
-                if entry.is_dir {
-                    Style::new().fg(if marked { theme.accent } else { theme.text }).add_modifier(Modifier::BOLD)
-                } else if marked {
-                    Style::new().fg(theme.accent)
-                } else {
-                    Style::new().fg(theme.text)
-                },
-            ),
         ];
+        name.push(Span::styled(
+            entry.name.as_str(),
+            if entry.is_dir {
+                Style::new().fg(if marked { theme.accent } else { theme.text }).add_modifier(Modifier::BOLD)
+            } else if marked {
+                Style::new().fg(theme.accent)
+            } else {
+                Style::new().fg(theme.text)
+            },
+        ));
         if entry.is_symlink {
             name.push(Span::styled(" →", Style::new().fg(theme.overlay)));
         }
@@ -218,6 +238,15 @@ fn draw_pane(
         }
         if show_age {
             cells.push(Cell::from(Line::from(Span::styled(fsx::age(entry.modified), Style::new().fg(theme.overlay))).right_aligned()));
+        }
+        if has_git {
+            cells.push(match &entry.git {
+                Some(code) => {
+                    let (icon, color) = git_marker(code, theme);
+                    Cell::from(Line::from(Span::styled(format!("{icon} "), Style::new().fg(color))))
+                }
+                None => Cell::from("  "),
+            });
         }
         let row = Row::new(cells);
         rows.push(if selected_row { row.style(Style::new().bg(theme.surface0)) } else { row });
@@ -247,6 +276,26 @@ fn visible_offset(cursor: usize, current: usize, total: usize, height: usize) ->
         offset = (cursor + 1 - height).min(max_offset);
     }
     offset
+}
+
+fn git_marker(code: &str, theme: Theme) -> (&'static str, Color) {
+    if code == "??" {
+        ("\u{f059}", theme.overlay)
+    } else if code == "•" {
+        ("\u{f111}", theme.peach)
+    } else if code.contains('U') || code == "AA" || code == "DD" {
+        ("\u{f071}", theme.red)
+    } else if code.starts_with('D') || code.ends_with('D') {
+        ("\u{f1f8}", theme.red)
+    } else if code.starts_with('A') {
+        ("\u{f067}", theme.green)
+    } else if code.starts_with('R') || code.starts_with('C') {
+        ("\u{f0c5}", theme.teal)
+    } else if code.contains('M') {
+        ("\u{f040}", theme.peach)
+    } else {
+        ("\u{f111}", theme.subtext)
+    }
 }
 
 fn draw_gap(f: &mut Frame, area: Rect, theme: Theme) {

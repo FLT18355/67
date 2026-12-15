@@ -223,6 +223,7 @@ pub struct Entry {
     pub modified: Option<SystemTime>,
     pub kind: Kind,
     pub icon: Option<String>,
+    pub git: Option<String>,
     pub meta_loaded: bool,
 }
 
@@ -269,7 +270,7 @@ pub fn read_entries(
         let is_dir = file_type.is_dir();
         let kind = classify(&path, is_dir, is_symlink, None);
         let icon = icons.icon_for(&raw_name, is_dir);
-        let mut entry = Entry { path, name, is_dir, is_symlink, size: 0, modified: None, kind, icon, meta_loaded: false };
+        let mut entry = Entry { path, name, is_dir, is_symlink, size: 0, modified: None, kind, icon, git: None, meta_loaded: false };
         if eager_meta || is_symlink {
             entry.load_meta();
         }
@@ -821,4 +822,126 @@ pub fn summarize(paths: &[PathBuf]) -> Summary {
         }
     }
     summary
+}
+
+#[derive(Clone)]
+pub struct GitFile {
+    pub code: String,
+    pub abs: PathBuf,
+}
+
+#[derive(Clone)]
+pub struct GitStatus {
+    pub branch: String,
+    pub ahead: usize,
+    pub behind: usize,
+    pub staged: usize,
+    pub unstaged: usize,
+    pub untracked: usize,
+    pub conflicts: usize,
+    pub files: Vec<GitFile>,
+}
+
+impl GitStatus {
+    pub fn dirty(&self) -> bool {
+        self.staged + self.unstaged + self.untracked + self.conflicts > 0
+    }
+
+    pub fn badge(&self) -> String {
+        let mut text = format!("\u{e0a0} {}", self.branch);
+        if self.dirty() {
+            text.push_str(" *");
+        }
+        if self.ahead > 0 {
+            text.push_str(&format!(" ↑{}", self.ahead));
+        }
+        if self.behind > 0 {
+            text.push_str(&format!(" ↓{}", self.behind));
+        }
+        text
+    }
+}
+
+pub fn git_status(dir: &Path) -> Option<GitStatus> {
+    let mut current = Some(dir);
+    let mut root = None;
+    while let Some(path) = current {
+        if path.join(".git").exists() {
+            root = Some(path.to_path_buf());
+            break;
+        }
+        current = path.parent();
+    }
+    let Some(root) = root else { return None };
+    let output = std::process::Command::new("git")
+        .args(["--no-optional-locks", "-C"])
+        .arg(dir)
+        .args(["status", "--porcelain=v1", "--branch", "--untracked-files=normal"])
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut status = GitStatus {
+        branch: "HEAD".into(),
+        ahead: 0,
+        behind: 0,
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        conflicts: 0,
+        files: Vec::new(),
+    };
+    for line in text.lines() {
+        if let Some(head) = line.strip_prefix("## ") {
+            let head = head.trim();
+            if let Some(name) = head.strip_prefix("No commits yet on ") {
+                status.branch = name.trim().to_string();
+            } else if head.starts_with("HEAD (no branch)") {
+                status.branch = "detached".into();
+            } else {
+                status.branch = head.split("...").next().unwrap_or(head).trim().to_string();
+                if let Some(position) = head.find("ahead ") {
+                    let digits: String = head[position + 6..].chars().take_while(char::is_ascii_digit).collect();
+                    status.ahead = digits.parse().unwrap_or(0);
+                }
+                if let Some(position) = head.find("behind ") {
+                    let digits: String = head[position + 7..].chars().take_while(char::is_ascii_digit).collect();
+                    status.behind = digits.parse().unwrap_or(0);
+                }
+            }
+            continue;
+        }
+        if line.len() < 3 {
+            continue;
+        }
+        let code = line[..2].to_string();
+        if code == "!!" {
+            continue;
+        }
+        let path = line[3..].to_string();
+        let target = path.split(" -> ").last().unwrap_or(&path).trim_matches('"');
+        let abs = root.join(target);
+        let staged = line.as_bytes()[0] != b' ' && line.as_bytes()[0] != b'?';
+        let unstaged = line.as_bytes()[1] != b' ' && line.as_bytes()[1] != b'?';
+        let conflict = matches!(code.as_str(), "UU" | "AA" | "DD" | "AU" | "UA" | "DU" | "UD");
+        if code == "??" {
+            status.untracked += 1;
+        } else if conflict {
+            status.conflicts += 1;
+        } else {
+            if staged {
+                status.staged += 1;
+            }
+            if unstaged {
+                status.unstaged += 1;
+            }
+        }
+        if status.files.len() < 400 {
+            status.files.push(GitFile { code, abs });
+        }
+    }
+    Some(status)
 }

@@ -184,6 +184,7 @@ pub fn draw_input(
     let title = match &input.kind {
         InputKind::Create { .. } => "新建项目",
         InputKind::Rename(_) => "重命名",
+        InputKind::BookmarkCategory { .. } => "书签分类",
     };
     let foot = Line::from(if create {
         " Tab 切换类型 · Enter 创建 · Esc 取消 "
@@ -288,6 +289,18 @@ pub fn draw_input(
                     Paragraph::new(Span::styled(preview, Style::new().fg(theme.accent2)))
                         .style(Style::new().bg(theme.base)),
                     Rect::new(inner.x, y, inner.width, 1),
+                );
+            }
+        }
+        InputKind::BookmarkCategory { .. } => {
+            if inner.height >= 6 {
+                f.render_widget(
+                    Paragraph::new(Span::styled(
+                        "  留空会归到默认分类，写个新名字就是新分类喵~",
+                        Style::new().fg(theme.overlay),
+                    ))
+                    .style(Style::new().bg(theme.base)),
+                    Rect::new(inner.x, inner.bottom() - 2, inner.width, 1),
                 );
             }
         }

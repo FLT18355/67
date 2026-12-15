@@ -191,6 +191,11 @@ impl App {
                     self.set_ok(format!("一次建好了 {} 个{kind}喵~", names.len()));
                 }
             }
+            InputKind::BookmarkCategory { index } => {
+                let index = *index;
+                let category = input.value();
+                self.bookmark_set_category(index, &category);
+            }
             InputKind::Rename(src) => {
                 let value = input.value().trim().to_string();
                 if !valid_name(&value) {

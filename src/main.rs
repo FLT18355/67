@@ -354,6 +354,7 @@ fn print_help() {
          Enter/l    打开文件 / 进入文件夹 / 进入压缩包 / 看图\n  \
          v          全屏看图（Kitty / Chafa 渲染）\n  \
          b / B      打开书签 / 收藏当前目录或选中项\n  \
+         p          编辑权限位（rwx）\n  \
          /          搜索当前目录（Tab 切换递归）\n  \
          Backspace/h 回到上级目录 / 离开压缩包\n  \
          Tab/←→     切换左右窗格\n  \

@@ -1,7 +1,7 @@
 // 信息与压缩的悬浮卡片喵~ 详情要细，压缩要顺手
 use crate::archive::{self, CompressFormat};
 use crate::fsx;
-use crate::state::{CompressModal, Hit, InfoModal, MultiInfoModal};
+use crate::state::{ChmodModal, CompressModal, Hit, InfoModal, MultiInfoModal};
 use crate::theme::Theme;
 use crate::ui::{centered, dialog_block, fit_path, pretty_path, shadow};
 use ratatui::Frame;
@@ -429,3 +429,130 @@ pub fn draw_multi_info(
     );
     hits.push((close, Hit::InfoClose));
 }
+
+
+pub fn draw_chmod(
+    f: &mut Frame,
+    chmod: &ChmodModal,
+    area: Rect,
+    theme: Theme,
+    _hits: &mut Vec<(Rect, Hit)>,
+) {
+    let width = 64u16.min(area.width.saturating_sub(4)).max(44);
+    let height = 18u16.min(area.height.saturating_sub(2)).max(10);
+    let rect = centered(area, width, height);
+    shadow(f, rect, area, theme);
+    f.render_widget(Clear, rect);
+    let foot = Line::from(" ←→↑↓ 选择 · 空格 切换 · r 递归 · Enter 应用 · Esc 取消 ")
+        .alignment(Alignment::Right)
+        .style(Style::new().fg(theme.overlay));
+    let block = dialog_block(&format!("权限编辑 · {} 项", chmod.paths.len()), theme, theme.peach)
+        .title_bottom(foot);
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    if inner.height < 10 || inner.width < 38 {
+        return;
+    }
+
+    let name = chmod
+        .paths
+        .first()
+        .map(|path| fsx::clean(&pretty_path(path)))
+        .unwrap_or_default();
+    let extra = if chmod.paths.len() > 1 { format!(" 等 {} 项", chmod.paths.len()) } else { String::new() };
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            format!("  {}", fit_path(&format!("{name}{extra}"), inner.width.saturating_sub(3))),
+            Style::new().fg(theme.subtext),
+        ))
+        .style(Style::new().bg(theme.base)),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+
+    let symbolic: String = (0..9)
+        .map(|index| {
+            if chmod.mode & (1 << (8 - index)) != 0 {
+                ["r", "w", "x"][index % 3]
+            } else {
+                "-"
+            }
+        })
+        .collect();
+    let octal = format!("{:03o}", chmod.mode & 0o777);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::raw("  "),
+            Span::styled("权限  ", Style::new().fg(theme.overlay)),
+            Span::styled(format!(" {octal} "), Style::new().bg(theme.peach).fg(theme.base).add_modifier(Modifier::BOLD)),
+            Span::styled("   ", Style::new()),
+            Span::styled(symbolic, Style::new().fg(theme.accent2).add_modifier(Modifier::BOLD)),
+        ]))
+        .style(Style::new().bg(theme.base)),
+        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+    );
+
+    let labels = ["拥有者", "用户组", "其  他"];
+    let headers = ["读", "写", "执行"];
+    let grid_y = inner.y + 4;
+    let label_width = 10u16;
+    let cell_width = 7u16;
+    for (column, header) in headers.iter().enumerate() {
+        let x = inner.x + 2 + label_width + column as u16 * cell_width;
+        f.render_widget(
+            Paragraph::new(*header)
+                .alignment(Alignment::Center)
+                .style(Style::new().fg(theme.overlay)),
+            Rect::new(x, grid_y, cell_width - 1, 1),
+        );
+    }
+    for row in 0..3 {
+        let y = grid_y + 1 + row as u16 * 2;
+        f.render_widget(
+            Paragraph::new(Span::styled(format!("  {}", labels[row]), Style::new().fg(theme.text)))
+                .style(Style::new().bg(theme.base)),
+            Rect::new(inner.x, y, label_width + 2, 1),
+        );
+        for column in 0..3 {
+            let index = row * 3 + column;
+            let selected = index == chmod.cursor;
+            let enabled = chmod.mode & (1 << (8 - index)) != 0;
+            let x = inner.x + 2 + label_width + column as u16 * cell_width;
+            let cell = Rect::new(x, y, cell_width - 1, 1);
+            let bg = if selected { theme.peach } else { theme.surface0 };
+            let fg = if selected { theme.base } else if enabled { theme.green } else { theme.overlay };
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    if enabled { "\u{f111}" } else { "\u{f10c}" },
+                    Style::new().fg(fg).bg(bg),
+                ))
+                .alignment(Alignment::Center)
+                .style(Style::new().bg(bg)),
+                cell,
+            );
+        }
+    }
+
+    let toggle_y = inner.bottom().saturating_sub(3);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                if chmod.recursive { "\u{f046} " } else { "\u{f096} " },
+                Style::new().fg(if chmod.recursive { theme.green } else { theme.overlay }),
+            ),
+            Span::styled("递归应用到子项", Style::new().fg(theme.text)),
+            Span::styled("  （按 r 切换）", Style::new().fg(theme.overlay)),
+        ]))
+        .style(Style::new().bg(theme.base)),
+        Rect::new(inner.x, toggle_y, inner.width, 1),
+    );
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "  符号位：拥有者 / 用户组 / 其他，每次只改选中的那一位喵~",
+            Style::new().fg(theme.overlay),
+        ))
+        .style(Style::new().bg(theme.base)),
+        Rect::new(inner.x, toggle_y + 1, inner.width, 1),
+    );
+}
+
