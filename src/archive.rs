@@ -114,11 +114,16 @@ pub fn detect(path: &Path) -> Option<ArchiveKind> {
         ArchiveKind::TarZst
     } else if name.ends_with(".tar") {
         ArchiveKind::Tar
-    } else if name.ends_with(".zip") || name.ends_with(".jar") {
+    } else if name.ends_with(".zip")
+        || name.ends_with(".jar")
+        || name.ends_with(".war")
+        || name.ends_with(".ear")
+        || name.ends_with(".cbz")
+    {
         ArchiveKind::Zip
     } else if name.ends_with(".7z") {
         ArchiveKind::SevenZ
-    } else if name.ends_with(".rar") {
+    } else if name.ends_with(".rar") || name.ends_with(".cbr") {
         ArchiveKind::Rar
     } else if name.ends_with(".gz") {
         ArchiveKind::Gz
@@ -161,7 +166,7 @@ fn archive_stem(path: &Path) -> String {
     let lower = name.to_ascii_lowercase();
     let suffix = [
         ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz", ".tbz2", ".tbz", ".txz", ".tzst", ".tar",
-        ".zip", ".jar", ".7z", ".rar", ".gz", ".xz", ".bz2", ".zst",
+        ".zip", ".jar", ".war", ".ear", ".cbz", ".7z", ".rar", ".cbr", ".gz", ".xz", ".bz2", ".zst",
     ]
     .iter()
     .find(|suffix| lower.ends_with(*suffix));
@@ -197,67 +202,69 @@ fn run(cmd: &mut Command, label: &str) -> Result<(), String> {
     Err(format!("{label} 失败：{short}"))
 }
 
+fn scratch_dir(parent: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(parent).map_err(|err| format!("建解压目录失败：{err}"))?;
+    for attempt in 0..100u32 {
+        let path = parent.join(format!(".67-extract-{}-{attempt}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("建解压目录失败：{err}")),
+        }
+    }
+    Err("建解压目录失败：临时名字都被占了喵".into())
+}
+
+fn clear_dir(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if is_dir {
+            let _ = fs::remove_dir_all(path);
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 pub fn extract(path: &Path, dest_parent: &Path) -> Result<PathBuf, String> {
     let kind = detect(path).ok_or_else(|| "不是认识的压缩包喵".to_string())?;
     if matches!(kind, ArchiveKind::Gz | ArchiveKind::Xz | ArchiveKind::Bz2 | ArchiveKind::Zst) {
         return extract_single(path, dest_parent, kind);
     }
-    let out_dir = fsx::unique_path(&dest_parent.join(archive_stem(path)));
-    fs::create_dir_all(&out_dir).map_err(|err| format!("建解压目录失败：{err}"))?;
-    let result = match kind {
-        ArchiveKind::Tar => {
-            let mut cmd = Command::new("tar");
-            cmd.arg("-xf").arg(path).arg("-C").arg(&out_dir);
-            run(&mut cmd, "tar")
-        }
-        ArchiveKind::TarGz => {
-            let mut cmd = Command::new("tar");
-            cmd.arg("-xzf").arg(path).arg("-C").arg(&out_dir);
-            run(&mut cmd, "tar")
-        }
-        ArchiveKind::TarBz2 => {
-            let mut cmd = Command::new("tar");
-            cmd.arg("-xjf").arg(path).arg("-C").arg(&out_dir);
-            run(&mut cmd, "tar")
-        }
-        ArchiveKind::TarXz => {
-            let mut cmd = Command::new("tar");
-            cmd.arg("-xJf").arg(path).arg("-C").arg(&out_dir);
-            run(&mut cmd, "tar")
-        }
-        ArchiveKind::TarZst => {
-            let mut cmd = Command::new("tar");
-            cmd.arg("--zstd").arg("-xf").arg(path).arg("-C").arg(&out_dir);
-            run(&mut cmd, "tar")
-        }
-        ArchiveKind::Zip => {
-            let mut cmd = Command::new("unzip");
-            cmd.arg("-q").arg("-o").arg(path).arg("-d").arg(&out_dir);
-            run(&mut cmd, "unzip")
-        }
-        ArchiveKind::SevenZ | ArchiveKind::Rar => {
-            if tool_exists("7z") || tool_exists("7zz") {
-                let tool = if tool_exists("7z") { "7z" } else { "7zz" };
-                let mut out_arg = OsString::from("-o");
-                out_arg.push(&out_dir);
-                let mut cmd = Command::new(tool);
-                cmd.arg("x").arg("-y").arg(out_arg).arg(path);
-                run(&mut cmd, tool)
-            } else if kind == ArchiveKind::Rar && tool_exists("unrar") {
-                let mut cmd = Command::new("unrar");
-                cmd.arg("x").arg("-o+").arg(path).arg(&out_dir);
-                run(&mut cmd, "unrar")
-            } else {
-                Err("系统里没有 7z / unrar，装一个再试试喵".into())
-            }
-        }
-        ArchiveKind::Gz | ArchiveKind::Xz | ArchiveKind::Bz2 | ArchiveKind::Zst => unreachable!(),
-    };
-    if let Err(err) = result {
-        let _ = fs::remove_dir_all(&out_dir);
+    let scratch = scratch_dir(dest_parent)?;
+    if let Err(err) = extract_into(path, kind, &scratch) {
+        let _ = fs::remove_dir_all(&scratch);
         return Err(err);
     }
-    Ok(out_dir)
+    match finalize_extract(path, dest_parent, &scratch) {
+        Ok(target) => Ok(target),
+        Err(err) => {
+            let _ = fs::remove_dir_all(&scratch);
+            Err(err)
+        }
+    }
+}
+
+fn finalize_extract(path: &Path, dest_parent: &Path, scratch: &Path) -> Result<PathBuf, String> {
+    let children: Vec<_> = fs::read_dir(scratch)
+        .map_err(|err| format!("读解压目录失败：{err}"))?
+        .flatten()
+        .collect();
+    if children.len() == 1 {
+        let child = &children[0];
+        let is_dir = child.file_type().is_ok_and(|kind| kind.is_dir());
+        if is_dir {
+            let target = fsx::unique_path(&dest_parent.join(child.file_name()));
+            fs::rename(child.path(), &target).map_err(|err| format!("整理解压结果失败：{err}"))?;
+            let _ = fs::remove_dir(scratch);
+            return Ok(target);
+        }
+    }
+    let target = fsx::unique_path(&dest_parent.join(archive_stem(path)));
+    fs::rename(scratch, &target).map_err(|err| format!("整理解压结果失败：{err}"))?;
+    Ok(target)
 }
 
 pub fn open_temp(path: &Path) -> Result<PathBuf, String> {
@@ -278,22 +285,145 @@ pub fn open_temp(path: &Path) -> Result<PathBuf, String> {
     extract(path, &base)
 }
 
+fn push_candidate(
+    candidates: &mut Vec<(&'static str, Vec<OsString>)>,
+    tool: &'static str,
+    args: Vec<OsString>,
+) {
+    if tool_exists(tool) {
+        candidates.push((tool, args));
+    }
+}
+
+fn extract_into(path: &Path, kind: ArchiveKind, out: &Path) -> Result<(), String> {
+    let p: OsString = path.as_os_str().to_os_string();
+    let o: OsString = out.as_os_str().to_os_string();
+    let arg = OsString::from;
+    let mut candidates: Vec<(&'static str, Vec<OsString>)> = Vec::new();
+    match kind {
+        ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::TarBz2 | ArchiveKind::TarXz | ArchiveKind::TarZst => {
+            let flag = match kind {
+                ArchiveKind::Tar => "-xf",
+                ArchiveKind::TarGz => "-xzf",
+                ArchiveKind::TarBz2 => "-xjf",
+                ArchiveKind::TarXz => "-xJf",
+                _ => "",
+            };
+            if kind == ArchiveKind::TarZst {
+                push_candidate(&mut candidates, "tar", vec![arg("--zstd"), arg("-xf"), p.clone(), arg("-C"), o.clone()]);
+            } else {
+                push_candidate(&mut candidates, "tar", vec![arg(flag), p.clone(), arg("-C"), o.clone()]);
+            }
+            push_candidate(&mut candidates, "bsdtar", vec![arg("-xf"), p.clone(), arg("-C"), o.clone()]);
+        }
+        ArchiveKind::Zip => {
+            push_candidate(
+                &mut candidates,
+                "unzip",
+                vec![arg("-q"), arg("-o"), p.clone(), arg("-d"), o.clone()],
+            );
+            push_candidate(&mut candidates, "bsdtar", vec![arg("-xf"), p.clone(), arg("-C"), o.clone()]);
+            for tool in ["7z", "7zz", "7za"] {
+                let mut out_arg = OsString::from("-o");
+                out_arg.push(&o);
+                push_candidate(&mut candidates, tool, vec![arg("x"), arg("-y"), out_arg, p.clone()]);
+            }
+            push_candidate(
+                &mut candidates,
+                "python3",
+                vec![arg("-m"), arg("zipfile"), arg("-e"), p.clone(), o.clone()],
+            );
+        }
+        ArchiveKind::SevenZ | ArchiveKind::Rar => {
+            for tool in ["7z", "7zz", "7za"] {
+                let mut out_arg = OsString::from("-o");
+                out_arg.push(&o);
+                push_candidate(&mut candidates, tool, vec![arg("x"), arg("-y"), out_arg, p.clone()]);
+            }
+            if kind == ArchiveKind::Rar {
+                push_candidate(&mut candidates, "unrar", vec![arg("x"), arg("-o+"), p.clone(), o.clone()]);
+            }
+            push_candidate(&mut candidates, "bsdtar", vec![arg("-xf"), p.clone(), arg("-C"), o.clone()]);
+        }
+        ArchiveKind::Gz | ArchiveKind::Xz | ArchiveKind::Bz2 | ArchiveKind::Zst => {}
+    }
+    let mut last = String::new();
+    for (tool, args) in candidates {
+        clear_dir(out);
+        let mut cmd = Command::new(tool);
+        cmd.args(&args);
+        match run(&mut cmd, tool) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                if last.is_empty() {
+                    last = err;
+                }
+            }
+        }
+    }
+    if last.is_empty() {
+        Err("系统里没有能解压它的小伙伴，装一个 tar / unzip / 7z 再试试喵".into())
+    } else {
+        Err(last)
+    }
+}
+
 fn extract_single(path: &Path, dest_parent: &Path, kind: ArchiveKind) -> Result<PathBuf, String> {
     let target = fsx::unique_path(&dest_parent.join(single_output_name(path)));
-    let file = File::create(&target).map_err(|err| format!("创建文件失败：{err}"))?;
-    let (tool, flag) = match kind {
-        ArchiveKind::Gz => ("gzip", "-dc"),
-        ArchiveKind::Xz => ("xz", "-dc"),
-        ArchiveKind::Bz2 => ("bzip2", "-dc"),
-        _ => ("zstd", "-dc"),
-    };
-    let mut cmd = Command::new(tool);
-    cmd.arg(flag).arg(path).stdout(Stdio::from(file)).stderr(Stdio::piped());
-    if let Err(err) = run(&mut cmd, tool) {
-        let _ = fs::remove_file(&target);
-        return Err(err);
+    let p: OsString = path.as_os_str().to_os_string();
+    let arg = OsString::from;
+    let mut candidates: Vec<(&'static str, Vec<OsString>)> = Vec::new();
+    match kind {
+        ArchiveKind::Gz => {
+            for tool in ["gzip", "pigz"] {
+                push_candidate(&mut candidates, tool, vec![arg("-dc"), p.clone()]);
+            }
+            push_candidate(&mut candidates, "zcat", vec![p.clone()]);
+        }
+        ArchiveKind::Xz => {
+            push_candidate(&mut candidates, "xz", vec![arg("-dc"), p.clone()]);
+            push_candidate(&mut candidates, "xzcat", vec![p.clone()]);
+        }
+        ArchiveKind::Bz2 => {
+            push_candidate(&mut candidates, "bzip2", vec![arg("-dc"), p.clone()]);
+            push_candidate(&mut candidates, "bzcat", vec![p.clone()]);
+        }
+        _ => {
+            push_candidate(&mut candidates, "zstd", vec![arg("-dc"), p.clone()]);
+            push_candidate(&mut candidates, "unzstd", vec![arg("-c"), p.clone()]);
+        }
     }
-    Ok(target)
+    for tool in ["bsdtar", "7z", "7zz"] {
+        if tool == "bsdtar" {
+            push_candidate(&mut candidates, tool, vec![arg("-xOf"), p.clone()]);
+        } else {
+            push_candidate(&mut candidates, tool, vec![arg("x"), arg("-so"), p.clone()]);
+        }
+    }
+    let mut last = String::new();
+    for (tool, args) in candidates {
+        let file = match File::create(&target) {
+            Ok(file) => file,
+            Err(err) => return Err(format!("创建文件失败：{err}")),
+        };
+        let mut cmd = Command::new(tool);
+        cmd.args(&args).stdout(Stdio::from(file));
+        match run(&mut cmd, tool) {
+            Ok(()) => return Ok(target),
+            Err(err) => {
+                let _ = fs::remove_file(&target);
+                if last.is_empty() {
+                    last = err;
+                }
+            }
+        }
+    }
+    let _ = fs::remove_file(&target);
+    if last.is_empty() {
+        Err("系统里没有能解压它的工具喵".into())
+    } else {
+        Err(last)
+    }
 }
 
 pub fn suggested_stem(paths: &[PathBuf]) -> String {

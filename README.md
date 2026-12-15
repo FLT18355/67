@@ -118,9 +118,11 @@ cargo install --path .
 | `.tar.xz` / `.txz` | `tar` + `xz` |
 | `.tar.bz2` / `.tbz2` | `tar` + `bzip2` |
 | `.tar.zst` | `tar` + `zstd` |
-| `.zip` | `unzip` |
-| `.7z` / `.rar` | `7z` 或 `unrar` |
-| `.gz` / `.xz` / `.bz2` / `.zst` | 对应的单文件解压工具 |
+| `.zip` / `.jar` / `.war` / `.cbz` | `unzip`，回退 `bsdtar` / `7z` / `python3` |
+| `.7z` / `.rar` / `.cbr` | `7z` / `7zz` / `7za`，`.rar` 另可回退 `unrar` |
+| `.gz` / `.xz` / `.bz2` / `.zst` | 对应单文件工具，回退 `bsdtar` / `7z` |
+
+解压先在目标目录的临时文件夹里完成，成功后整体改名，失败会清掉残留；压缩包只有一个顶层文件夹时会自动去掉多余的一层，不会出现 `foo/foo/`。
 
 创建压缩包时支持 `tar`、`tar.gz`、`tar.xz`、`tar.bz2`、`tar.zst`、`zip` 和 `7z`。缺少某个工具时，格式选择器会给出提示。
 
