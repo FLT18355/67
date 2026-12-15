@@ -12,7 +12,15 @@ impl App {
                 let hit = self.hits.iter().rev().find(|(rect, _)| rect.contains(pos)).map(|(_, hit)| *hit);
                 if let Some(hit) = hit {
                     self.on_hit(hit);
-                } else if matches!(self.modal, Modal::Menu(_) | Modal::Help { .. } | Modal::Info(_)) {
+                } else if matches!(
+                    self.modal,
+                    Modal::Menu(_)
+                        | Modal::Help { .. }
+                        | Modal::Info(_)
+                        | Modal::Search(_)
+                        | Modal::MultiInfo(_)
+                        | Modal::Bookmarks(_)
+                ) {
                     self.modal = Modal::None;
                 } else if matches!(self.modal, Modal::None) {
                     if let Some(index) = self.pane_areas.iter().position(|rect| rect.contains(pos)) {
@@ -70,6 +78,11 @@ impl App {
             Modal::Info(info) => {
                 info.scroll = info.scroll.saturating_add_signed(delta.clamp(-1, 1) as i16);
             }
+            Modal::Search(_) => self.search_move(delta.signum() as isize),
+            Modal::MultiInfo(info) => {
+                info.scroll = info.scroll.saturating_add_signed(delta.clamp(-1, 1) as i16);
+            }
+            Modal::Bookmarks(_) => self.bookmark_move(delta.signum() as isize),
             Modal::Compress(_) => {}
             _ => {}
         }
@@ -77,7 +90,8 @@ impl App {
 
     fn on_hit(&mut self, hit: Hit) {
         match hit {
-            Hit::Hint(Hint::Parent) => self.go_parent(),
+            Hit::Hint(Hint::Search) => self.open_search(),
+            Hit::Hint(Hint::Bookmarks) => self.open_bookmarks(),
             Hit::Hint(Hint::Menu) => self.open_menu(),
             Hit::Hint(Hint::Settings) => self.open_settings(),
             Hit::Hint(Hint::Help) => self.modal = Modal::Help { scroll: 0 },
@@ -123,6 +137,9 @@ impl App {
             Hit::InfoClose => self.modal = Modal::None,
             Hit::InputSubmit => self.input_submit(),
             Hit::InputCancel => self.modal = Modal::None,
+            Hit::SearchRow(index) => self.search_select(index),
+            Hit::SearchScope(recursive) => self.set_search_scope(recursive),
+            Hit::Bookmark(index) => self.bookmark_select_index(index),
         }
     }
 }

@@ -99,6 +99,10 @@ impl App {
                 self.settings.show_meta = !self.settings.show_meta;
                 false
             }
+            (0, 2) => {
+                self.settings.graphics = self.settings.graphics.toggle(delta.signum());
+                false
+            }
             (1, 0) => {
                 self.settings.show_hidden = !self.settings.show_hidden;
                 true

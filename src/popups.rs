@@ -1,7 +1,7 @@
 // 信息与压缩的悬浮卡片喵~ 详情要细，压缩要顺手
 use crate::archive::{self, CompressFormat};
 use crate::fsx;
-use crate::state::{CompressModal, Hit, InfoModal};
+use crate::state::{CompressModal, Hit, InfoModal, MultiInfoModal};
 use crate::theme::Theme;
 use crate::ui::{centered, dialog_block, fit_path, pretty_path, shadow};
 use ratatui::Frame;
@@ -332,4 +332,100 @@ fn source_summary(sources: &[std::path::PathBuf]) -> String {
     } else {
         names.join(" · ")
     }
+}
+
+pub fn draw_multi_info(
+    f: &mut Frame,
+    modal: &MultiInfoModal,
+    area: Rect,
+    theme: Theme,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    let width = 76u16.min(area.width.saturating_sub(4)).max(40);
+    let height = 26u16.min(area.height.saturating_sub(2)).max(10);
+    let rect = centered(area, width, height);
+    shadow(f, rect, area, theme);
+    f.render_widget(Clear, rect);
+    let foot = Line::from(" ↑↓ 滚动 · Esc / i 关闭 ")
+        .alignment(Alignment::Right)
+        .style(Style::new().fg(theme.overlay));
+    let block = dialog_block(&format!("选中详情 · {} 项", modal.paths.len()), theme, theme.accent2)
+        .title_bottom(foot);
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    if inner.height < 7 || inner.width < 24 {
+        return;
+    }
+
+    let summary = &modal.summary;
+    let hero = Rect::new(inner.x, inner.y, inner.width, 4.min(inner.height));
+    f.render_widget(Block::new().style(Style::new().bg(theme.mantle)), hero);
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(vec![
+                Span::raw("  "),
+                Span::styled("总大小  ", Style::new().fg(theme.overlay)),
+                Span::styled(
+                    fsx::human_size(summary.bytes),
+                    Style::new().fg(theme.accent2).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("   {} 字节", summary.bytes), Style::new().fg(theme.overlay)),
+            ]),
+            Line::from(vec![
+                Span::raw("  "),
+                Span::styled(format!("{} 个文件", summary.files), Style::new().fg(theme.text)),
+                Span::styled("  ·  ", Style::new().fg(theme.surface2)),
+                Span::styled(format!("{} 个文件夹", summary.dirs), Style::new().fg(theme.text)),
+                Span::styled("  ·  ", Style::new().fg(theme.surface2)),
+                Span::styled(format!("{} 个链接", summary.links), Style::new().fg(theme.text)),
+                if summary.missing > 0 {
+                    Span::styled(format!("  ·  {} 个不见啦", summary.missing), Style::new().fg(theme.red))
+                } else {
+                    Span::raw("")
+                },
+            ]),
+            Line::from(Span::styled(
+                format!("  共选中 {} 项，目录大小会递归统计", modal.paths.len()),
+                Style::new().fg(theme.overlay),
+            )),
+        ])
+        .style(Style::new().bg(theme.mantle)),
+        hero,
+    );
+
+    let body_top = hero.bottom() + 1;
+    let body_height = inner.bottom().saturating_sub(body_top + 1);
+    if body_height == 0 {
+        return;
+    }
+    let mut lines = Vec::with_capacity(modal.paths.len());
+    for path in &modal.paths {
+        let is_dir = path.is_dir();
+        let icon = if is_dir { fsx::glyph(fsx::Kind::Dir) } else { fsx::glyph(fsx::Kind::Text) };
+        lines.push(Line::from(vec![
+            Span::styled("  ", Style::new()),
+            Span::styled(
+                format!("{icon}  "),
+                Style::new().fg(if is_dir { theme.blue } else { theme.subtext }),
+            ),
+            Span::styled(
+                fit_path(&fsx::clean(&pretty_path(path)), inner.width.saturating_sub(8)),
+                Style::new().fg(theme.text),
+            ),
+        ]));
+    }
+    f.render_widget(
+        Paragraph::new(lines)
+            .style(Style::new().bg(theme.base))
+            .scroll((modal.scroll, 0)),
+        Rect::new(inner.x, body_top, inner.width, body_height),
+    );
+    let close = Rect::new(inner.right().saturating_sub(11), inner.bottom() - 1, 11, 1);
+    f.render_widget(
+        Paragraph::new(" Esc 关闭 ")
+            .alignment(Alignment::Center)
+            .style(Style::new().bg(theme.accent).fg(theme.base).add_modifier(Modifier::BOLD)),
+        close,
+    );
+    hits.push((close, Hit::InfoClose));
 }

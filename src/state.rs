@@ -7,12 +7,13 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "v0.0.0.a2o1";
+pub const VERSION: &str = "v0.0.0-a3";
 pub const BRAND: &str = "67";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Hint {
-    Parent,
+    Search,
+    Bookmarks,
     Menu,
     Settings,
     Help,
@@ -36,6 +37,31 @@ pub enum Hit {
     InfoClose,
     InputSubmit,
     InputCancel,
+    SearchRow(usize),
+    SearchScope(bool),
+    Bookmark(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GraphicsMode {
+    Kitty,
+    Chafa,
+}
+
+impl GraphicsMode {
+    pub const ALL: [Self; 2] = [Self::Kitty, Self::Chafa];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Kitty => "Kitty",
+            Self::Chafa => "Chafa",
+        }
+    }
+
+    pub fn toggle(self, delta: isize) -> Self {
+        let index = Self::ALL.iter().position(|mode| *mode == self).unwrap_or(0) as isize;
+        Self::ALL[(index + delta).rem_euclid(Self::ALL.len() as isize) as usize]
+    }
 }
 
 pub struct Message {
@@ -62,6 +88,9 @@ pub struct SettingsData {
     pub dirs_first: bool,
     pub confirm_delete: bool,
     pub show_meta: bool,
+    pub graphics: GraphicsMode,
+    pub icons: fsx::IconRules,
+    pub bookmarks: Vec<PathBuf>,
 }
 
 impl Default for SettingsData {
@@ -73,8 +102,16 @@ impl Default for SettingsData {
             dirs_first: true,
             confirm_delete: true,
             show_meta: true,
+            graphics: GraphicsMode::Kitty,
+            icons: fsx::IconRules::default(),
+            bookmarks: Vec::new(),
         }
     }
+}
+
+pub struct ArchiveView {
+    pub origin: PathBuf,
+    pub root: PathBuf,
 }
 
 pub struct Pane {
@@ -84,6 +121,7 @@ pub struct Pane {
     pub selected: BTreeSet<PathBuf>,
     pub error: Option<String>,
     pub offset: usize,
+    pub archive: Option<ArchiveView>,
 }
 
 impl Pane {
@@ -95,13 +133,36 @@ impl Pane {
             selected: BTreeSet::new(),
             error: None,
             offset: 0,
+            archive: None,
+        }
+    }
+
+    pub fn display_path(&self) -> String {
+        match &self.archive {
+            Some(view) => {
+                let mut text = crate::ui::pretty_path(&view.origin);
+                if let Ok(rest) = self.path.strip_prefix(&view.root) {
+                    if !rest.as_os_str().is_empty() {
+                        text.push_str(" › ");
+                        text.push_str(&rest.display().to_string());
+                    }
+                }
+                text
+            }
+            None => crate::ui::pretty_path(&self.path),
         }
     }
 
     pub fn reload(&mut self, settings: &SettingsData) {
         let keep = self.current().map(|e| e.path.clone());
         self.selected.retain(|p| fsx::lexists(p));
-        match fsx::read_entries(&self.path, settings.show_hidden, settings.dirs_first, settings.sort) {
+        match fsx::read_entries(
+            &self.path,
+            settings.show_hidden,
+            settings.dirs_first,
+            settings.sort,
+            &settings.icons,
+        ) {
             Ok(entries) => {
                 self.entries = entries;
                 self.error = None;
@@ -152,6 +213,7 @@ impl Pane {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     Open,
+    View,
     SystemOpen,
     Detail,
     Rename,
@@ -164,6 +226,8 @@ pub enum MenuAction {
     ExtractOther,
     Compress,
     Parent,
+    Bookmarks,
+    BookmarkAdd,
     Refresh,
     Settings,
     Quit,
@@ -173,6 +237,7 @@ impl MenuAction {
     pub fn label(self) -> &'static str {
         match self {
             Self::Open => "编辑器打开",
+            Self::View => "全屏看图",
             Self::SystemOpen => "系统程序打开",
             Self::Detail => "详细信息",
             Self::Copy => "复制到对面",
@@ -184,6 +249,8 @@ impl MenuAction {
             Self::ExtractOther => "解压到对面",
             Self::Compress => "压缩…",
             Self::Parent => "上级目录",
+            Self::Bookmarks => "书签",
+            Self::BookmarkAdd => "收藏当前目录",
             Self::SelectAll => "全选 / 反选",
             Self::Refresh => "刷新",
             Self::Settings => "设置",
@@ -194,6 +261,7 @@ impl MenuAction {
     pub fn key(self) -> &'static str {
         match self {
             Self::Open => "↵",
+            Self::View => "v",
             Self::SystemOpen => "x",
             Self::Detail => "i",
             Self::Copy => "c",
@@ -205,6 +273,8 @@ impl MenuAction {
             Self::ExtractOther => "E",
             Self::Compress => "z",
             Self::Parent => "h",
+            Self::Bookmarks => "b",
+            Self::BookmarkAdd => "B",
             Self::SelectAll => "a",
             Self::Refresh => "F5",
             Self::Settings => "F2",
@@ -215,6 +285,7 @@ impl MenuAction {
     pub fn glyph(self) -> &'static str {
         match self {
             Self::Open => "\u{f044}",
+            Self::View => "\u{f03e}",
             Self::SystemOpen => "\u{f08e}",
             Self::Detail => "\u{f05a}",
             Self::Copy => "\u{f0c5}",
@@ -226,6 +297,8 @@ impl MenuAction {
             Self::ExtractOther => "\u{f410}",
             Self::Compress => "\u{f410}",
             Self::Parent => "\u{f062}",
+            Self::Bookmarks => "\u{f02e}",
+            Self::BookmarkAdd => "\u{f02e}",
             Self::SelectAll => "\u{f046}",
             Self::Refresh => "\u{f021}",
             Self::Settings => "\u{f013}",
@@ -365,6 +438,31 @@ pub struct CompressModal {
     pub error: Option<String>,
 }
 
+pub struct MultiInfoModal {
+    pub paths: Vec<PathBuf>,
+    pub scroll: u16,
+    pub summary: fsx::Summary,
+}
+
+pub struct BookmarksModal {
+    pub chars: Vec<char>,
+    pub cursor: usize,
+    pub selected: usize,
+}
+
+pub struct SearchModal {
+    pub base: PathBuf,
+    pub label: String,
+    pub chars: Vec<char>,
+    pub cursor: usize,
+    pub results: Vec<PathBuf>,
+    pub selected: usize,
+    pub offset: usize,
+    pub truncated: bool,
+    pub recursive: bool,
+    pub error: Option<String>,
+}
+
 pub enum Modal {
     None,
     Menu(Menu),
@@ -374,6 +472,9 @@ pub enum Modal {
     Input(Input),
     Info(InfoModal),
     Compress(CompressModal),
+    Search(SearchModal),
+    MultiInfo(MultiInfoModal),
+    Bookmarks(BookmarksModal),
     Help { scroll: u16 },
 }
 
@@ -389,16 +490,27 @@ pub struct App {
     pub click: Option<(Instant, usize, usize)>,
     pub config_path: Option<PathBuf>,
     pub editor: Option<PathBuf>,
+    pub viewer: Option<PathBuf>,
 }
 
 pub const SETTINGS_CATEGORIES: usize = 4;
 
 pub fn settings_option_count(category: usize) -> usize {
     match category {
-        0 => 2,
+        0 => 3,
         1 => 3,
         2 => 2,
         _ => 0,
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        for pane in &mut self.panes {
+            if let Some(view) = pane.archive.take() {
+                let _ = std::fs::remove_dir_all(&view.root);
+            }
+        }
     }
 }
 
@@ -419,13 +531,14 @@ impl App {
             active: 0,
             modal: Modal::None,
             settings,
-            message: Some(Message::ok("m 菜单 · h 上级")),
+            message: Some(Message::ok("/ 搜索 · m 菜单")),
             quit: false,
             hits: Vec::new(),
             pane_areas: [Rect::default(); 2],
             click: None,
             config_path: config_path(),
             editor: None,
+            viewer: None,
         }
     }
 
@@ -435,6 +548,14 @@ impl App {
 
     pub fn other(&self) -> usize {
         1 - self.active
+    }
+
+    pub fn exit_dir(&self) -> PathBuf {
+        let pane = &self.panes[self.active];
+        match &pane.archive {
+            Some(view) => view.origin.parent().map(Path::to_path_buf).unwrap_or_else(|| pane.path.clone()),
+            None => pane.path.clone(),
+        }
     }
 
     pub fn reload_all(&mut self) {
@@ -490,15 +611,30 @@ impl App {
             let _ = std::fs::create_dir_all(parent);
         }
         let s = &self.settings;
-        let text = format!(
-            "# 67 · 配置文件\n\n[appearance]\ntheme = {}\nshow_meta = {}\n\n[browse]\nshow_hidden = {}\ndirs_first = {}\nsort = \"{}\"\n\n[actions]\nconfirm_delete = {}\n",
+        let mut text = format!(
+            "# 67 · 配置文件\n\n[appearance]\ntheme = {}\nshow_meta = {}\ngraphics = \"{}\"\n\n[browse]\nshow_hidden = {}\ndirs_first = {}\nsort = \"{}\"\n\n[actions]\nconfirm_delete = {}\n",
             s.theme,
             s.show_meta,
+            s.graphics.label().to_lowercase(),
             s.show_hidden,
             s.dirs_first,
             sort_name(s.sort),
             s.confirm_delete
         );
+        text.push_str("\n[icons]\n");
+        for (ext, icon) in &s.icons.extensions {
+            text.push_str(&format!("\"*.{ext}\" = \"{}\"\n", escape_icon(icon)));
+        }
+        for (name, icon) in &s.icons.files {
+            text.push_str(&format!("\"{name}\" = \"{}\"\n", escape_icon(icon)));
+        }
+        for (name, icon) in &s.icons.dirs {
+            text.push_str(&format!("\"{name}/\" = \"{}\"\n", escape_icon(icon)));
+        }
+        text.push_str("\n[bookmarks]\n");
+        for (index, path) in s.bookmarks.iter().enumerate() {
+            text.push_str(&format!("{} = \"{}\"\n", index + 1, escape_icon(&path.to_string_lossy())));
+        }
         if let Ok(mut file) = std::fs::File::create(path) {
             let _ = file.write_all(text.as_bytes());
         }
@@ -536,14 +672,40 @@ fn load_config() -> SettingsData {
     let Ok(text) = std::fs::read_to_string(&path).or_else(|_| std::fs::read_to_string(path.with_file_name("config"))) else {
         return data;
     };
+    let mut section = String::new();
     for raw in text.lines() {
         let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_ascii_lowercase();
             continue;
         }
         let Some((key, value)) = line.split_once('=') else { continue };
         let key = key.trim();
         let value = value.trim().trim_matches('"');
+        if section == "icons" {
+            let key = key.trim_matches('"').trim();
+            let icon = decode_icon(value);
+            if !icon.is_empty() {
+                if let Some(dir) = key.strip_suffix('/') {
+                    data.icons.dirs.push((dir.to_lowercase(), icon));
+                } else if let Some(ext) = key.strip_prefix("*.") {
+                    data.icons.extensions.push((ext.to_lowercase(), icon));
+                } else if !key.is_empty() {
+                    data.icons.files.push((key.to_lowercase(), icon));
+                }
+            }
+            continue;
+        }
+        if section == "bookmarks" {
+            let path = decode_icon(value);
+            if !path.is_empty() && !data.bookmarks.iter().any(|item| item == Path::new(&path)) {
+                data.bookmarks.push(PathBuf::from(path));
+            }
+            continue;
+        }
         match key {
             "theme" => data.theme = value.parse::<usize>().unwrap_or(0) % theme::THEMES.len(),
             "sort" => {
@@ -559,6 +721,13 @@ fn load_config() -> SettingsData {
             "show_hidden" | "hidden" => data.show_hidden = parse_bool(value),
             "confirm_delete" | "confirm" => data.confirm_delete = parse_bool(value),
             "show_meta" | "meta" => data.show_meta = parse_bool(value),
+            "graphics" | "protocol" => {
+                data.graphics = if value.eq_ignore_ascii_case("chafa") {
+                    GraphicsMode::Chafa
+                } else {
+                    GraphicsMode::Kitty
+                };
+            }
             _ => {}
         }
     }
@@ -567,6 +736,59 @@ fn load_config() -> SettingsData {
 
 fn parse_bool(value: &str) -> bool {
     matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on")
+}
+
+fn escape_icon(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+}
+
+fn decode_icon(raw: &str) -> String {
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('u') => {
+                chars.next();
+                if chars.peek() == Some(&'{') {
+                    chars.next();
+                    let mut hex = String::new();
+                    for inner in chars.by_ref() {
+                        if inner == '}' {
+                            break;
+                        }
+                        hex.push(inner);
+                    }
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if let Some(icon) = char::from_u32(code) {
+                            out.push(icon);
+                        }
+                    }
+                }
+            }
+            Some('\\') => {
+                chars.next();
+                out.push('\\');
+            }
+            Some('"') => {
+                chars.next();
+                out.push('"');
+            }
+            Some('n') => {
+                chars.next();
+                out.push('\n');
+            }
+            Some('t') => {
+                chars.next();
+                out.push('\t');
+            }
+            _ => out.push('\\'),
+        }
+    }
+    out
 }
 
 pub fn editor_name() -> String {

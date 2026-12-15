@@ -16,18 +16,21 @@ mod ui;
 
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::crossterm::cursor::{Hide, MoveTo, Show};
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyEventKind, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode, enable_raw_mode,
+    Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode,
+    enable_raw_mode,
 };
-use state::VERSION;
+use state::{GraphicsMode, VERSION};
 use std::env;
-use std::io::{self, Stdout};
+use std::io::{self, Stdout, Write as _};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 struct Tui {
@@ -46,8 +49,7 @@ impl Tui {
             SetTitle("67 · 双窗格文件管理器")
         )?;
         let backend = CrosstermBackend::new(stdout);
-        let mut terminal = Terminal::new(backend)?;
-        terminal.clear()?;
+        let terminal = Terminal::new(backend)?;
         Ok(Self { terminal })
     }
 
@@ -70,7 +72,7 @@ impl Tui {
             EnableMouseCapture,
             EnableBracketedPaste
         )?;
-        self.terminal.clear()
+        Ok(())
     }
 }
 
@@ -89,8 +91,11 @@ impl Drop for Tui {
 
 fn main() {
     let mut dirs = Vec::new();
-    for arg in env::args_os().skip(1) {
-        match arg.to_string_lossy().as_ref() {
+    let mut cwd_file = None;
+    let mut args = env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        let text = arg.to_string_lossy().into_owned();
+        match text.as_str() {
             "-h" | "--help" => {
                 print_help();
                 return;
@@ -99,19 +104,32 @@ fn main() {
                 println!("67 {VERSION}");
                 return;
             }
+            "--cwd-file" | "--cd-file" => {
+                match args.next() {
+                    Some(path) => cwd_file = Some(PathBuf::from(path)),
+                    None => {
+                        eprintln!("--cwd-file 需要一个文件路径喵");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            _ if text.starts_with("--cwd-file=") || text.starts_with("--cd-file=") => {
+                let path = text.split_once('=').map(|(_, value)| value).unwrap_or("");
+                cwd_file = Some(PathBuf::from(path));
+            }
             _ => dirs.push(absolute(&PathBuf::from(arg))),
         }
     }
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let left = dirs.first().cloned().unwrap_or(cwd);
     let right = dirs.get(1).cloned().unwrap_or_else(|| default_right(&left));
-    if let Err(err) = run(left, right) {
+    if let Err(err) = run(left, right, cwd_file) {
         eprintln!("67 摔了一跤喵：{err}");
         std::process::exit(1);
     }
 }
 
-fn run(left: PathBuf, right: PathBuf) -> io::Result<()> {
+fn run(left: PathBuf, right: PathBuf, cwd_file: Option<PathBuf>) -> io::Result<()> {
     let mut tui = Tui::start()?;
     let mut app = state::App::new(left, right);
     let mut dirty = true;
@@ -167,14 +185,126 @@ fn run(left: PathBuf, right: PathBuf) -> io::Result<()> {
             }
             dirty = true;
         }
+        if let Some(path) = app.viewer.take() {
+            tui.suspend()?;
+            let result = run_viewer(&path, app.settings.graphics);
+            tui.resume()?;
+            if let Err(err) = result {
+                app.set_err(format!("看图窗口摔了一跤喵：{err}"));
+            }
+            dirty = true;
+        }
         if app.tick() {
             dirty = true;
         }
     }
     app.save_config();
+    if let Some(path) = &cwd_file {
+        let dir = app.exit_dir();
+        let _ = std::fs::write(path, format!("{}\n", dir.to_string_lossy()));
+    }
     drop(app);
     drop(tui);
     Ok(())
+}
+
+fn run_viewer(path: &Path, mode: GraphicsMode) -> io::Result<()> {
+    enable_raw_mode()?;
+    let result = draw_viewer(path, mode);
+    let mut out = io::stdout();
+    let _ = execute!(out, Show, LeaveAlternateScreen);
+    let _ = disable_raw_mode();
+    result
+}
+
+fn draw_viewer(path: &Path, mode: GraphicsMode) -> io::Result<()> {
+    let mut out = io::stdout();
+    let (width, height) = ratatui::crossterm::terminal::size()?;
+    execute!(out, EnterAlternateScreen, Clear(ClearType::All), MoveTo(0, 0), Hide)?;
+    let name = fsx::clean(&path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
+    let limit = width.saturating_sub(28) as usize;
+    let shown = if name.chars().count() > limit && limit > 1 {
+        let mut short: String = name.chars().take(limit - 1).collect();
+        short.push('…');
+        short
+    } else {
+        name
+    };
+    write!(
+        out,
+        "\x1b[1;38;2;203;166;247m\u{f03e}  67 看图\x1b[0m\x1b[38;2;205;214;244m  {}\x1b[0m\r\n",
+        shown
+    )?;
+    execute!(out, MoveTo(1, 1))?;
+    write!(
+        out,
+        "\x1b[38;2;69;71;90m{}\x1b[0m",
+        "─".repeat(width.saturating_sub(2) as usize)
+    )?;
+    out.flush()?;
+    let cols = width.saturating_sub(4).max(8);
+    let rows = height.saturating_sub(6).max(4);
+    execute!(out, MoveTo(2, 3))?;
+    let (protocol, ok) = render_image(path, mode, cols, rows);
+    execute!(out, MoveTo(1, height.saturating_sub(2)))?;
+    let hint = if ok {
+        format!("  {protocol} · 任意键返回喵~")
+    } else {
+        format!("  {protocol} · 渲染没成功，换一个协议试试喵")
+    };
+    write!(out, "\x1b[38;2;127;132;156m{hint}\x1b[0m")?;
+    out.flush()?;
+    loop {
+        if matches!(event::read()?, Event::Key(_)) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn render_image(path: &Path, mode: GraphicsMode, cols: u16, rows: u16) -> (&'static str, bool) {
+    let size = format!("{cols}x{rows}");
+    match mode {
+        GraphicsMode::Kitty => {
+            if archive::tool_exists("kitten") {
+                let status = Command::new("kitten")
+                    .args(["icat", "--"])
+                    .arg(path)
+                    .stdin(Stdio::null())
+                    .status();
+                if status.is_ok_and(|status| status.success()) {
+                    return ("Kitty", true);
+                }
+            }
+            if archive::tool_exists("kitty") {
+                let status = Command::new("kitty")
+                    .args(["+kitten", "icat", "--"])
+                    .arg(path)
+                    .stdin(Stdio::null())
+                    .status();
+                if status.is_ok_and(|status| status.success()) {
+                    return ("Kitty", true);
+                }
+            }
+            if archive::tool_exists("chafa") {
+                let status = Command::new("chafa")
+                    .args(["--format", "kitty", "--animate", "off", "--size", &size, "--"])
+                    .arg(path)
+                    .status();
+                if status.is_ok_and(|status| status.success()) {
+                    return ("Kitty", true);
+                }
+            }
+            ("Kitty", false)
+        }
+        GraphicsMode::Chafa => {
+            let status = Command::new("chafa")
+                .args(["--format", "symbols", "--colors", "256", "--animate", "off", "--size", &size, "--"])
+                .arg(path)
+                .status();
+            ("Chafa", status.is_ok_and(|status| status.success()))
+        }
+    }
 }
 
 fn run_editor(path: &Path) -> io::Result<std::process::ExitStatus> {
@@ -209,11 +339,16 @@ fn print_help() {
         "67 {VERSION} · 双窗格文件管理器\n\
          双窗格终端文件管理器，需要支持 Nerd Font 的终端喵~\n\n\
          用法:\n  \
-         67 [左目录] [右目录]\n\n\
+         67 [左目录] [右目录]\n  \
+         67 --cwd-file <文件> [左目录] [右目录]\n\n\
+         退出时把聚焦目录写进 --cwd-file 指定的文件，方便 shell 函数自动 cd。\n\n\
          按键:\n  \
          ↑↓/jk      浏览\n  \
-         Enter/l    用编辑器打开 / 进入文件夹\n  \
-         Backspace/h 回到上级目录\n  \
+         Enter/l    打开文件 / 进入文件夹 / 进入压缩包 / 看图\n  \
+         v          全屏看图（Kitty / Chafa 渲染）\n  \
+         b / B      打开书签 / 收藏当前目录或选中项\n  \
+         /          搜索当前目录（Tab 切换递归）\n  \
+         Backspace/h 回到上级目录 / 离开压缩包\n  \
          Tab/←→     切换左右窗格\n  \
          Space      选中并向下移动\n  \
          a          全选 / 全不选\n  \

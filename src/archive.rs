@@ -260,6 +260,24 @@ pub fn extract(path: &Path, dest_parent: &Path) -> Result<PathBuf, String> {
     Ok(out_dir)
 }
 
+pub fn open_temp(path: &Path) -> Result<PathBuf, String> {
+    let kind = detect(path).ok_or_else(|| "不是认识的压缩包喵".to_string())?;
+    let base = std::env::temp_dir().join("67-archives");
+    fs::create_dir_all(&base).map_err(|err| format!("建临时目录失败：{err}"))?;
+    if matches!(kind, ArchiveKind::Gz | ArchiveKind::Xz | ArchiveKind::Bz2 | ArchiveKind::Zst) {
+        let dir = fsx::unique_path(&base.join(archive_stem(path)));
+        fs::create_dir_all(&dir).map_err(|err| format!("建临时目录失败：{err}"))?;
+        return match extract_single(path, &dir, kind) {
+            Ok(_) => Ok(dir),
+            Err(err) => {
+                let _ = fs::remove_dir_all(&dir);
+                Err(err)
+            }
+        };
+    }
+    extract(path, &base)
+}
+
 fn extract_single(path: &Path, dest_parent: &Path, kind: ArchiveKind) -> Result<PathBuf, String> {
     let target = fsx::unique_path(&dest_parent.join(single_output_name(path)));
     let file = File::create(&target).map_err(|err| format!("创建文件失败：{err}"))?;

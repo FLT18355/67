@@ -1,5 +1,6 @@
 // 悬浮卡片喵~ 居中的双列操作菜单和帮助小抄
 use crate::dialogs;
+use crate::fsx;
 use crate::popups;
 use crate::state::*;
 use crate::theme::Theme;
@@ -29,7 +30,7 @@ pub fn draw_modal(f: &mut Frame, app: &mut App, area: Rect, theme: Theme) {
                 .map(|name| name.to_string_lossy().into_owned())
                 .or_else(|| pane.current().map(|entry| entry.name.clone()))
                 .unwrap_or_else(|| "空目录".into());
-            let path = pretty_path(&pane.path);
+            let path = pane.display_path();
             draw_menu(f, menu, count, &primary, &path, area, theme, &mut app.hits);
         }
         Modal::Confirm(confirm) => dialogs::draw_confirm(f, confirm, area, theme, &mut app.hits),
@@ -37,6 +38,11 @@ pub fn draw_modal(f: &mut Frame, app: &mut App, area: Rect, theme: Theme) {
         Modal::Input(input) => dialogs::draw_input(f, input, area, theme, &mut app.hits),
         Modal::Info(info) => popups::draw_info(f, info, area, theme, &mut app.hits),
         Modal::Compress(dialog) => popups::draw_compress(f, dialog, area, theme, &mut app.hits),
+        Modal::Search(search) => draw_search(f, search, &app.settings.icons, area, theme, &mut app.hits),
+        Modal::MultiInfo(info) => popups::draw_multi_info(f, info, area, theme, &mut app.hits),
+        Modal::Bookmarks(bookmarks) => {
+            draw_bookmarks(f, bookmarks, &app.settings.bookmarks, area, theme, &mut app.hits)
+        }
         Modal::Help { scroll } => draw_help(f, *scroll, area, theme),
     }
 }
@@ -182,6 +188,8 @@ fn draw_menu(
 fn action_color(action: MenuAction, theme: Theme) -> Color {
     match action {
         MenuAction::Open | MenuAction::New => theme.green,
+        MenuAction::View => theme.accent2,
+        MenuAction::Bookmarks | MenuAction::BookmarkAdd => theme.teal,
         MenuAction::SystemOpen => theme.blue,
         MenuAction::Detail => theme.teal,
         MenuAction::Copy | MenuAction::Move => theme.blue,
@@ -194,16 +202,20 @@ fn action_color(action: MenuAction, theme: Theme) -> Color {
     }
 }
 
-const HELP: [(&str, &str); 20] = [
+const HELP: [(&str, &str); 24] = [
     ("↑↓ / jk", "上下浏览"),
-    ("Enter / l", "编辑文件、进入文件夹"),
-    ("Backspace / h", "回到上级目录"),
+    ("Enter / l", "编辑文件、进入文件夹 / 压缩包"),
+    ("v", "全屏看图（图片文件）"),
+    ("b / B", "打开书签 / 收藏当前目录"),
+    ("/", "搜索当前目录 / 递归搜索"),
+    ("搜索中 Tab", "切换当前目录 / 递归范围"),
+    ("Backspace / h", "回到上级目录 / 离开压缩包"),
     ("Tab / ← →", "切换左右窗格"),
     ("Space", "选中并向下移动"),
     ("a", "全选 / 全不选"),
     ("m / 右键", "居中操作菜单"),
     ("n / t", "批量新建文件夹 / 文件"),
-    ("i", "单个文件 / 文件夹的详细信息"),
+    ("i", "详细信息 / 多选汇总"),
     ("r", "重命名"),
     ("d", "删除"),
     ("x", "交给系统程序打开"),
@@ -242,4 +254,356 @@ fn draw_help(f: &mut Frame, scroll: u16, area: Rect, theme: Theme) {
         ]));
     }
     f.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.base)), inner);
+}
+
+fn draw_search(
+    f: &mut Frame,
+    search: &SearchModal,
+    icons: &fsx::IconRules,
+    area: Rect,
+    theme: Theme,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    let width = 90u16.min(area.width.saturating_sub(4)).max(44);
+    let height = 26u16.min(area.height.saturating_sub(2)).max(10);
+    let rect = centered(area, width, height);
+    shadow(f, rect, area, theme);
+    f.render_widget(Clear, rect);
+    let title = format!("搜索 · {}", search.label);
+    let foot = Line::from(" Tab 范围 · ↑↓ 选择 · Enter 跳转 · Esc 关闭 ")
+        .alignment(Alignment::Right)
+        .style(Style::new().fg(theme.overlay));
+    let block = dialog_block(&title, theme, theme.accent).title_bottom(foot);
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    if inner.height < 8 || inner.width < 30 {
+        return;
+    }
+
+    let field = Rect::new(inner.x + 1, inner.y + 1, inner.width.saturating_sub(2), 1);
+    f.render_widget(Block::new().style(Style::new().bg(theme.surface0)), field);
+    let before: String = search.chars[..search.cursor.min(search.chars.len())].iter().collect();
+    let at = search.chars.get(search.cursor).copied();
+    let after: String = search.chars[(search.cursor + usize::from(at.is_some())).min(search.chars.len())..]
+        .iter()
+        .collect();
+    let mut spans = vec![
+        Span::styled("  \u{f002}  ", Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(before, Style::new().fg(theme.text)),
+    ];
+    match at {
+        Some(ch) => spans.push(Span::styled(ch.to_string(), Style::new().bg(theme.accent).fg(theme.base))),
+        None => {
+            spans.push(Span::styled(" ", Style::new().bg(theme.accent).fg(theme.base)));
+            if search.chars.is_empty() {
+                spans.push(Span::styled(
+                    "  输入名字，在当前目录里找一找喵~",
+                    Style::new().fg(theme.overlay),
+                ));
+            }
+        }
+    }
+    spans.push(Span::styled(after, Style::new().fg(theme.text)));
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::new().bg(theme.surface0)),
+        field,
+    );
+
+    let chip_y = field.bottom() + 2;
+    if chip_y < inner.bottom() {
+        let mut x = inner.x + 1;
+        for (recursive, label) in [(false, " 当前目录 "), (true, " 递归 ")] {
+            let chip_width = Line::from(label).width() as u16;
+            if x + chip_width > inner.right().saturating_sub(12) {
+                break;
+            }
+            let chip = Rect::new(x, chip_y, chip_width, 1);
+            let active = search.recursive == recursive;
+            f.render_widget(
+                Paragraph::new(label)
+                    .alignment(Alignment::Center)
+                    .style(
+                        Style::new()
+                            .bg(if active { theme.accent } else { theme.surface0 })
+                            .fg(if active { theme.base } else { theme.subtext })
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                chip,
+            );
+            hits.push((chip, Hit::SearchScope(recursive)));
+            x += chip_width + 1;
+        }
+        if !search.chars.is_empty() {
+            let count = if search.results.is_empty() {
+                "没有结果".to_string()
+            } else {
+                format!("{} 个结果", search.results.len())
+            };
+            f.render_widget(
+                Paragraph::new(Span::styled(format!("{count}  "), Style::new().fg(theme.overlay)))
+                    .alignment(Alignment::Right)
+                    .style(Style::new().bg(theme.base)),
+                Rect::new(inner.x, chip_y, inner.width, 1),
+            );
+        }
+    }
+
+    let divider_y = chip_y + 2;
+    let status_y = inner.bottom() - 1;
+    let list_y = divider_y + 1;
+    if divider_y < status_y {
+        let line = "─".repeat(inner.width.saturating_sub(2) as usize);
+        f.render_widget(
+            Paragraph::new(Span::styled(line, Style::new().fg(theme.surface1)))
+                .style(Style::new().bg(theme.base)),
+            Rect::new(inner.x + 1, divider_y, inner.width.saturating_sub(2), 1),
+        );
+    }
+    let list_height = status_y.saturating_sub(list_y) as usize;
+    if list_height == 0 {
+        return;
+    }
+
+    if search.results.is_empty() {
+        let (icon, text) = if search.chars.is_empty() {
+            ("\u{f002}", "输入关键字开始搜索喵~")
+        } else {
+            ("\u{f071}", "这里没有找到匹配的东西喵")
+        };
+        f.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    format!("{icon}  {text}"),
+                    Style::new().fg(if search.chars.is_empty() { theme.overlay } else { theme.yellow }),
+                )),
+            ])
+            .alignment(Alignment::Center)
+            .style(Style::new().bg(theme.base)),
+            Rect::new(inner.x, list_y + (list_height / 3) as u16, inner.width, 1),
+        );
+    } else {
+        let needle = search.chars.iter().collect::<String>();
+        let mut offset = search.selected.saturating_sub(list_height.saturating_sub(1));
+        offset = offset.min(search.results.len().saturating_sub(list_height));
+        for (row, index) in (offset..search.results.len()).take(list_height).enumerate() {
+            let path = &search.results[index];
+            let rel = path.strip_prefix(&search.base).unwrap_or(path).to_string_lossy();
+            let rel = fsx::clean(&rel);
+            let is_dir = path.is_dir();
+            let selected = index == search.selected;
+            let bg = if selected { theme.surface0 } else { theme.base };
+            let row_rect = Rect::new(inner.x, list_y + row as u16, inner.width, 1);
+            f.render_widget(Block::new().style(Style::new().bg(bg)), row_rect);
+            let marker = if selected { "▌ " } else { "  " };
+            let custom = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| icons.icon_for(name, is_dir));
+            let (icon, color) = match custom {
+                Some(icon) => (icon, if is_dir { theme.blue } else { theme.text }),
+                None if is_dir => (fsx::glyph(fsx::Kind::Dir).to_string(), theme.blue),
+                None if fsx::is_image(path) => (fsx::glyph(fsx::Kind::Image).to_string(), theme.accent2),
+                None => (fsx::glyph(fsx::Kind::Text).to_string(), theme.subtext),
+            };
+            let mut spans = vec![
+                Span::styled(marker, Style::new().fg(theme.accent)),
+                Span::styled(format!("{icon}  "), Style::new().fg(color)),
+            ];
+            spans.extend(highlight(&rel, &needle, theme));
+            f.render_widget(
+                Paragraph::new(Line::from(spans)).style(Style::new().bg(bg)),
+                row_rect,
+            );
+            hits.push((row_rect, Hit::SearchRow(index)));
+        }
+    }
+
+    let scope = if search.recursive { "递归" } else { "当前目录" };
+    let status = if search.chars.is_empty() {
+        format!("  {scope} · 输入关键字开始找")
+    } else if search.results.is_empty() {
+        format!("  {scope} · 0 个结果")
+    } else {
+        let suffix = if search.truncated { " · 只显示前 500 个" } else { "" };
+        format!("  {scope} · {} 个结果{suffix}", search.results.len())
+    };
+    f.render_widget(
+        Paragraph::new(Span::styled(status, Style::new().fg(theme.overlay)))
+            .style(Style::new().bg(theme.base)),
+        Rect::new(inner.x, status_y, inner.width, 1),
+    );
+}
+
+fn highlight(text: &str, needle: &str, theme: Theme) -> Vec<Span<'static>> {
+    let base = Style::new().fg(theme.text);
+    let plain = vec![Span::styled(text.to_string(), base)];
+    if needle.is_empty() {
+        return plain;
+    }
+    let hay = text.to_lowercase();
+    let needle = needle.to_lowercase();
+    let mut spans = Vec::new();
+    let mut start = 0usize;
+    for (index, _) in hay.match_indices(&needle) {
+        if index < start {
+            continue;
+        }
+        let end = index + needle.len();
+        let (Some(before), Some(hit)) = (text.get(start..index), text.get(index..end)) else {
+            continue;
+        };
+        if !before.is_empty() {
+            spans.push(Span::styled(before.to_string(), base));
+        }
+        spans.push(Span::styled(
+            hit.to_string(),
+            Style::new().fg(theme.accent2).add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        ));
+        start = end;
+    }
+    match text.get(start..) {
+        Some(rest) if !rest.is_empty() => spans.push(Span::styled(rest.to_string(), base)),
+        _ => {}
+    }
+    if spans.is_empty() {
+        plain
+    } else {
+        spans
+    }
+}
+
+fn draw_bookmarks(
+    f: &mut Frame,
+    bookmarks: &BookmarksModal,
+    paths: &[std::path::PathBuf],
+    area: Rect,
+    theme: Theme,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    let width = 76u16.min(area.width.saturating_sub(4)).max(44);
+    let height = 24u16.min(area.height.saturating_sub(2)).max(10);
+    let rect = centered(area, width, height);
+    shadow(f, rect, area, theme);
+    f.render_widget(Clear, rect);
+    let foot = Line::from(" ↑↓ 选择 · Enter 跳转 · Ctrl+d 删除 · Esc 关闭 ")
+        .alignment(Alignment::Right)
+        .style(Style::new().fg(theme.overlay));
+    let block = dialog_block("书签", theme, theme.accent2).title_bottom(foot);
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    if inner.height < 8 || inner.width < 30 {
+        return;
+    }
+
+    let field = Rect::new(inner.x + 1, inner.y + 1, inner.width.saturating_sub(2), 1);
+    f.render_widget(Block::new().style(Style::new().bg(theme.surface0)), field);
+    let before: String = bookmarks.chars[..bookmarks.cursor.min(bookmarks.chars.len())].iter().collect();
+    let at = bookmarks.chars.get(bookmarks.cursor).copied();
+    let after: String = bookmarks.chars[(bookmarks.cursor + usize::from(at.is_some())).min(bookmarks.chars.len())..]
+        .iter()
+        .collect();
+    let mut spans = vec![
+        Span::styled("  \u{f02e}  ", Style::new().fg(theme.accent2).add_modifier(Modifier::BOLD)),
+        Span::styled(before, Style::new().fg(theme.text)),
+    ];
+    match at {
+        Some(ch) => spans.push(Span::styled(ch.to_string(), Style::new().bg(theme.accent).fg(theme.base))),
+        None => {
+            spans.push(Span::styled(" ", Style::new().bg(theme.accent).fg(theme.base)));
+            if bookmarks.chars.is_empty() {
+                spans.push(Span::styled("  搜索书签路径", Style::new().fg(theme.overlay)));
+            }
+        }
+    }
+    spans.push(Span::styled(after, Style::new().fg(theme.text)));
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::new().bg(theme.surface0)),
+        field,
+    );
+
+    let divider_y = field.bottom() + 2;
+    let status_y = inner.bottom() - 1;
+    let list_y = divider_y + 1;
+    if divider_y < status_y {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                "─".repeat(inner.width.saturating_sub(2) as usize),
+                Style::new().fg(theme.surface1),
+            ))
+            .style(Style::new().bg(theme.base)),
+            Rect::new(inner.x + 1, divider_y, inner.width.saturating_sub(2), 1),
+        );
+    }
+    let list_height = status_y.saturating_sub(list_y) as usize;
+    if list_height == 0 {
+        return;
+    }
+
+    let query = bookmarks.chars.iter().collect::<String>();
+    let needle = query.to_lowercase();
+    let matches: Vec<usize> = paths
+        .iter()
+        .enumerate()
+        .filter(|(_, path)| needle.is_empty() || path.to_string_lossy().to_lowercase().contains(&needle))
+        .map(|(index, _)| index)
+        .collect();
+    let selected = bookmarks.selected.min(matches.len().saturating_sub(1));
+
+    if matches.is_empty() {
+        let text = if paths.is_empty() {
+            "还没有书签喵~ 在目录里按 B 收藏它"
+        } else {
+            "没有匹配的书签喵"
+        };
+        f.render_widget(
+            Paragraph::new(Span::styled(format!("\u{f02e}  {text}"), Style::new().fg(theme.overlay)))
+                .alignment(Alignment::Center)
+                .style(Style::new().bg(theme.base)),
+            Rect::new(inner.x, list_y + (list_height / 3) as u16, inner.width, 1),
+        );
+    } else {
+        let mut offset = selected.saturating_sub(list_height.saturating_sub(1));
+        offset = offset.min(matches.len().saturating_sub(list_height));
+        for (row, position) in (offset..matches.len()).take(list_height).enumerate() {
+            let full_index = matches[position];
+            let path = &paths[full_index];
+            let name = fsx::clean(&pretty_path(path));
+            let is_selected = position == selected;
+            let bg = if is_selected { theme.surface0 } else { theme.base };
+            let row_rect = Rect::new(inner.x, list_y + row as u16, inner.width, 1);
+            f.render_widget(Block::new().style(Style::new().bg(bg)), row_rect);
+            let marker = if is_selected { "▌ " } else { "  " };
+            let is_dir = path.is_dir();
+            let (icon, color) = if is_dir {
+                (fsx::glyph(fsx::Kind::Dir), theme.blue)
+            } else if fsx::is_image(path) {
+                (fsx::glyph(fsx::Kind::Image), theme.accent2)
+            } else {
+                (fsx::glyph(fsx::Kind::Text), theme.subtext)
+            };
+            let mut spans = vec![
+                Span::styled(marker, Style::new().fg(theme.accent2)),
+                Span::styled(format!("{icon}  "), Style::new().fg(color)),
+            ];
+            spans.extend(highlight(&name, &query, theme));
+            f.render_widget(
+                Paragraph::new(Line::from(spans)).style(Style::new().bg(bg)),
+                row_rect,
+            );
+            hits.push((row_rect, Hit::Bookmark(full_index)));
+        }
+    }
+
+    let status = if paths.is_empty() {
+        "  0 个书签".to_string()
+    } else if matches.len() == paths.len() {
+        format!("  {} 个书签", paths.len())
+    } else {
+        format!("  {} / {} 个书签", matches.len(), paths.len())
+    };
+    f.render_widget(
+        Paragraph::new(Span::styled(status, Style::new().fg(theme.overlay)))
+            .style(Style::new().bg(theme.base)),
+        Rect::new(inner.x, status_y, inner.width, 1),
+    );
 }

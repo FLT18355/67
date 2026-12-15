@@ -2,7 +2,7 @@
 
 双窗格终端文件管理器，为键盘、鼠标和触屏操作设计。
 
-[![Version](https://img.shields.io/badge/version-v0.0.0.a2o1-cba6f7?style=flat-square)](https://github.com/FLT18355/67)
+[![Version](https://img.shields.io/badge/version-v0.0.0.a3-cba6f7?style=flat-square)](https://github.com/FLT18355/67)
 [![Rust](https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![ratatui](https://img.shields.io/badge/UI-ratatui-89b4fa?style=flat-square)](https://ratatui.rs/)
 [![Platform](https://img.shields.io/badge/platform-Linux-a6e3a1?style=flat-square)]()
@@ -20,7 +20,7 @@
 │    README.md                   │                                │
 │    archive.tar.gz              │                                │
 ├────────────────────────────────┼────────────────────────────────┤
-│ ↑↓ 浏览  Space 选中  Tab 切窗   │ h 上级  m 菜单  F2 设置  q 退出 │
+│ ↑↓ 浏览  Space 选中  Tab 切窗   │ / 搜索  b 书签  m 菜单  q 退出  │
 └────────────────────────────────┴────────────────────────────────┘
 ```
 
@@ -29,13 +29,18 @@
 - **双窗格浏览**：左右两个目录同时可见，可独立切换和刷新。
 - **鼠标与触屏**：单击选择，双击打开，右键打开操作菜单，滚轮浏览。
 - **居中操作菜单**：根据当前光标或选中项动态显示可用操作，支持方向键四向选择。
-- **文件详情**：查看类型、大小、符号链接目标、权限、所有者、用户组、时间戳、inode、硬链接、设备与磁盘占用。
+- **文件详情**：查看类型、大小、符号链接目标、权限、所有者、用户组、时间戳、inode、硬链接、设备与磁盘占用；多选时显示总大小、文件 / 文件夹 / 链接数量和递归统计。
 - **批量新建**：一次创建多个文件或文件夹，名称之间用逗号分隔。
+- **文件搜索**：按 `/` 输入关键字，默认只搜当前目录，`Tab` 切换递归搜索；结果里的关键字会高亮，`Enter` 直接跳转。
+- **书签**：按 `b` 打开书签浮窗，顶部搜索路径，`Enter` 跳转，`Ctrl+d` 删除；按 `B` 把当前目录或选中项收藏起来。
+- **退出回目录**：用 `--cwd-file <文件>` 启动时，退出会把聚焦目录写进文件，配合下面的 shell 函数即可自动 `cd`。
+- **全屏看图**：图片文件按 `Enter` 或 `v` 打开全屏看图窗口，默认 Kitty 图形协议，也可在设置中切换为 Chafa 字符渲染。
 - **压缩与解压**：支持 tar、tar.gz、tar.xz、tar.bz2、tar.zst、zip、7z 等常见格式。
+- **直接进入压缩包**：按 `Enter` 把压缩包当作文件夹浏览，选中、复制、打开等操作照常可用；到根目录按 `Backspace` / `h` 返回。
 - **编辑器集成**：打开文件时暂停界面并调用 `$VISUAL` 或 `$EDITOR`。
 - **全屏设置**：左侧选择设置分类，右侧调整选项；修改立即生效并自动保存。
 - **TOML 配置**：主题、排序、隐藏文件、元信息列、删除确认均可持久化。
-- **Nerd Font 图标**：为常见编程语言、文档、媒体、压缩包、配置文件及特殊目录提供独立图标。
+- **Nerd Font 图标**：为常见编程语言、文档、媒体、压缩包、配置文件及特殊目录提供独立图标，并可在配置里自定义后缀、完整文件名和文件夹图标。
 
 ## 性能
 
@@ -77,14 +82,17 @@ cargo install --path .
 | `↑` `↓` / `j` `k` | 上下移动 |
 | `PageUp` / `PageDown` | 快速翻页 |
 | `Home` / `End` | 跳到首项 / 末项 |
-| `Enter` / `l` | 打开文件或进入目录 |
-| `Backspace` / `h` | 回到上级目录 |
+| `Enter` / `l` | 打开文件、进入目录或压缩包 |
+| `/` | 搜索当前目录；搜索中按 `Tab` 切换为递归搜索 |
+| `v` | 全屏查看图片（Kitty / Chafa 渲染） |
+| `b` / `B` | 打开书签浮窗 / 收藏当前目录或选中项 |
+| `Backspace` / `h` | 回到上级目录；在压缩包根目录时离开压缩包 |
 | `Tab` / `←` `→` | 切换左右窗格 |
 | `Space` | 选中当前项并向下移动 |
 | `a` | 全选或取消全选 |
 | `m` / 右键 | 打开操作菜单 |
 | `n` / `t` | 新建文件夹 / 文件 |
-| `i` | 查看详细信息 |
+| `i` | 查看详细信息；多选时显示汇总 |
 | `r` | 重命名 |
 | `d` | 删除 |
 | `x` | 使用系统默认程序打开 |
@@ -129,6 +137,7 @@ cargo install --path .
 [appearance]
 theme = 0
 show_meta = true
+graphics = "kitty"
 
 [browse]
 show_hidden = false
@@ -137,7 +146,19 @@ sort = "name"
 
 [actions]
 confirm_delete = true
+
+[icons]
+"*.foo" = "\u{f15b}"
+"README.md" = "\u{f48a}"
+"src/" = "\u{f121}"
+
+[bookmarks]
+"/home/flt18355/projects" = true
 ```
+
+`[icons]` 支持三种写法：`*.后缀` 匹配扩展名，`文件名` 精确匹配整个文件，`文件夹名/` 匹配文件夹。图标值可以直接写 Nerd Font 字符，也可以写 `\u{f48a}` 这样的码点。
+
+书签会随 `[bookmarks]` 自动保存，键是绝对路径，值忽略。
 
 `sort` 可选 `name`、`name_desc`、`size`、`modified`。主题按顺序为摩卡、玛奇朵、法式烘焙、拿铁、紫糖。
 
@@ -149,6 +170,23 @@ export EDITOR=vim
 ```
 
 如果两者都没有设置，会回退到 `vi`。
+
+## 退出后自动 cd
+
+程序本身不能修改父 shell 的当前目录，推荐用一个小函数包一层：
+
+```bash
+67() {
+  local file="${TMPDIR:-/tmp}/67-cwd.$$"
+  command 67 --cwd-file "$file" "$@"
+  local dir
+  dir="$(cat "$file" 2>/dev/null)"
+  rm -f "$file"
+  [ -n "$dir" ] && cd "$dir"
+}
+```
+
+之后直接运行 `67`，退出时会回到最后聚焦的目录；如果退出时正在浏览压缩包，会回到压缩包所在的目录。
 
 ## 开发
 
@@ -169,6 +207,6 @@ cargo build --release
 
 ## 版本
 
-当前版本：`v0.0.0.a2o1`
+当前版本：`v0.0.0-a3`
 
 这是第一个公开版本的性能修订。双窗格交互、悬浮菜单、文件详情、批量新建、常用压缩格式与全屏设置界面均已稳定；本次更新重点优化了大目录下的滚动和重绘开销。

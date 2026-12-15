@@ -18,6 +18,9 @@ impl App {
             Modal::Help { .. } => 6,
             Modal::Info(_) => 7,
             Modal::Compress(_) => 8,
+            Modal::Search(_) => 9,
+            Modal::MultiInfo(_) => 10,
+            Modal::Bookmarks(_) => 11,
         };
         match mode {
             0 => self.key_main(key),
@@ -28,7 +31,10 @@ impl App {
             5 => self.key_input(key),
             6 => self.key_help(key),
             7 => self.key_info(key),
-            _ => self.key_compress(key),
+            8 => self.key_compress(key),
+            9 => self.key_search(key),
+            10 => self.key_multi_info(key),
+            _ => self.key_bookmarks(key),
         }
     }
 
@@ -36,6 +42,10 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Char('q') if !ctrl => self.quit = true,
+            KeyCode::Char('/') if !ctrl => self.open_search(),
+            KeyCode::Char('b') if !ctrl => self.open_bookmarks(),
+            KeyCode::Char('B') => self.bookmark_add(),
+            KeyCode::Char('v') if !ctrl => self.view_image(),
             KeyCode::Tab => self.active = self.other(),
             KeyCode::Left | KeyCode::Right => self.active = self.other(),
             KeyCode::Up | KeyCode::Char('k') if !ctrl => self.panes[self.active].cursor_by(-1),
@@ -259,6 +269,102 @@ impl App {
         }
     }
 
+    fn key_search(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Modal::Search(search) = &mut self.modal else { return };
+        match key.code {
+            KeyCode::Esc => self.modal = Modal::None,
+            KeyCode::Enter => self.search_apply(),
+            KeyCode::Tab => self.toggle_search_scope(),
+            KeyCode::Up | KeyCode::Char('k') if !ctrl => self.search_move(-1),
+            KeyCode::Down | KeyCode::Char('j') if !ctrl => self.search_move(1),
+            KeyCode::PageUp => self.search_move(-8),
+            KeyCode::PageDown => self.search_move(8),
+            KeyCode::Home => search.selected = 0,
+            KeyCode::End => search.selected = search.results.len().saturating_sub(1),
+            KeyCode::Backspace => {
+                if search.cursor > 0 {
+                    search.chars.remove(search.cursor - 1);
+                    search.cursor -= 1;
+                }
+                self.search_refresh();
+            }
+            KeyCode::Delete => {
+                if search.cursor < search.chars.len() {
+                    search.chars.remove(search.cursor);
+                }
+                self.search_refresh();
+            }
+            KeyCode::Left => search.cursor = search.cursor.saturating_sub(1),
+            KeyCode::Right => search.cursor = (search.cursor + 1).min(search.chars.len()),
+            KeyCode::Char('u') if ctrl => {
+                search.chars.clear();
+                search.cursor = 0;
+                self.search_refresh();
+            }
+            KeyCode::Char(ch) if !ctrl => {
+                search.chars.insert(search.cursor, ch);
+                search.cursor += 1;
+                self.search_refresh();
+            }
+            _ => {}
+        }
+    }
+
+    fn key_multi_info(&mut self, key: KeyEvent) {
+        let Modal::MultiInfo(info) = &mut self.modal else { return };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('i') => self.modal = Modal::None,
+            KeyCode::Up | KeyCode::Char('k') => info.scroll = info.scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => info.scroll = info.scroll.saturating_add(1),
+            KeyCode::PageUp => info.scroll = info.scroll.saturating_sub(8),
+            KeyCode::PageDown => info.scroll = info.scroll.saturating_add(8),
+            _ => {}
+        }
+    }
+
+    fn key_bookmarks(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Modal::Bookmarks(bookmarks) = &mut self.modal else { return };
+        match key.code {
+            KeyCode::Esc => self.modal = Modal::None,
+            KeyCode::Enter => self.bookmark_apply(),
+            KeyCode::Up | KeyCode::Char('k') if !ctrl => self.bookmark_move(-1),
+            KeyCode::Down | KeyCode::Char('j') if !ctrl => self.bookmark_move(1),
+            KeyCode::PageUp => self.bookmark_move(-8),
+            KeyCode::PageDown => self.bookmark_move(8),
+            KeyCode::Home => bookmarks.selected = 0,
+            KeyCode::End => self.bookmark_move(10000),
+            KeyCode::Backspace => {
+                if bookmarks.cursor > 0 {
+                    bookmarks.chars.remove(bookmarks.cursor - 1);
+                    bookmarks.cursor -= 1;
+                }
+                bookmarks.selected = 0;
+            }
+            KeyCode::Delete => {
+                if bookmarks.cursor < bookmarks.chars.len() {
+                    bookmarks.chars.remove(bookmarks.cursor);
+                }
+                bookmarks.selected = 0;
+            }
+            KeyCode::Left => bookmarks.cursor = bookmarks.cursor.saturating_sub(1),
+            KeyCode::Right => bookmarks.cursor = (bookmarks.cursor + 1).min(bookmarks.chars.len()),
+            KeyCode::Char('u') if ctrl => {
+                bookmarks.chars.clear();
+                bookmarks.cursor = 0;
+                bookmarks.selected = 0;
+            }
+            KeyCode::Char('d') if ctrl => self.bookmark_delete(),
+            KeyCode::Char(ch) if !ctrl => {
+                bookmarks.chars.insert(bookmarks.cursor, ch);
+                bookmarks.cursor += 1;
+                bookmarks.selected = 0;
+            }
+            _ => {}
+        }
+    }
+
     fn key_help(&mut self, key: KeyEvent) {
         let Modal::Help { scroll } = &mut self.modal else { return };
         match key.code {
@@ -284,6 +390,26 @@ impl App {
                     dialog.cursor += 1;
                 }
                 dialog.error = None;
+            }
+            Modal::Search(_) => {
+                let chars: Vec<char> = text.chars().filter(|ch| *ch != '\n' && *ch != '\r').collect();
+                if let Modal::Search(search) = &mut self.modal {
+                    for ch in chars {
+                        search.chars.insert(search.cursor, ch);
+                        search.cursor += 1;
+                    }
+                }
+                self.search_refresh();
+            }
+            Modal::Bookmarks(_) => {
+                let chars: Vec<char> = text.chars().filter(|ch| *ch != '\n' && *ch != '\r').collect();
+                if let Modal::Bookmarks(bookmarks) = &mut self.modal {
+                    for ch in chars {
+                        bookmarks.chars.insert(bookmarks.cursor, ch);
+                        bookmarks.cursor += 1;
+                    }
+                    bookmarks.selected = 0;
+                }
             }
             _ => {}
         }

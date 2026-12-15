@@ -21,19 +21,23 @@ impl App {
             selected
         };
         let single_is_file = single && targets.first().is_some_and(|path| !path.is_dir());
+        let single_image = single && targets.first().is_some_and(|path| !path.is_dir() && fsx::is_image(path));
         let has_archive = targets.iter().any(|path| archive::is_archive(path));
         let has = count > 0;
         let entries = vec![
             MenuEntry { action: MenuAction::Open, enabled: single_is_file },
+            MenuEntry { action: MenuAction::View, enabled: single_image },
             MenuEntry { action: MenuAction::New, enabled: true },
             MenuEntry { action: MenuAction::SystemOpen, enabled: single },
             MenuEntry { action: MenuAction::ExtractHere, enabled: has_archive },
-            MenuEntry { action: MenuAction::Detail, enabled: single },
+            MenuEntry { action: MenuAction::Detail, enabled: has },
             MenuEntry { action: MenuAction::ExtractOther, enabled: has_archive },
             MenuEntry { action: MenuAction::Rename, enabled: single },
             MenuEntry { action: MenuAction::Compress, enabled: has },
             MenuEntry { action: MenuAction::Copy, enabled: has },
             MenuEntry { action: MenuAction::Parent, enabled: true },
+            MenuEntry { action: MenuAction::Bookmarks, enabled: true },
+            MenuEntry { action: MenuAction::BookmarkAdd, enabled: true },
             MenuEntry { action: MenuAction::Move, enabled: has },
             MenuEntry { action: MenuAction::Refresh, enabled: true },
             MenuEntry { action: MenuAction::Delete, enabled: has },
@@ -113,6 +117,7 @@ impl App {
     pub fn execute(&mut self, action: MenuAction) {
         match action {
             MenuAction::Open => self.open_current(),
+            MenuAction::View => self.view_image(),
             MenuAction::SystemOpen => self.system_open(),
             MenuAction::Detail => self.open_info(),
             MenuAction::Copy => self.start_transfer(TransferOp::Copy),
@@ -124,6 +129,8 @@ impl App {
             MenuAction::ExtractOther => self.extract_selected(true),
             MenuAction::Compress => self.open_compress(),
             MenuAction::Parent => self.go_parent(),
+            MenuAction::Bookmarks => self.open_bookmarks(),
+            MenuAction::BookmarkAdd => self.bookmark_add(),
             MenuAction::SelectAll => self.select_all(),
             MenuAction::Refresh => {
                 self.reload_all();
@@ -142,9 +149,199 @@ impl App {
         let path = entry.path.clone();
         if entry.is_dir {
             self.enter_dir(self.active, path);
+        } else if archive::is_archive(&path) {
+            self.enter_archive(path);
+        } else if fsx::is_image(&path) {
+            self.view_image();
         } else {
             self.editor = Some(path);
             self.set_ok("正在叫出编辑器喵~");
+        }
+    }
+
+    pub fn view_image(&mut self) {
+        let Some(path) = self.single_target() else {
+            self.set_err("一次看一张图片就好啦喵");
+            return;
+        };
+        if !fsx::is_image(&path) {
+            self.set_err("这个不是图片喵");
+            return;
+        }
+        self.viewer = Some(path);
+        self.set_ok("打开全屏看图啦喵~");
+    }
+
+    pub fn enter_archive(&mut self, path: PathBuf) {
+        if self.panes[self.active].archive.is_some() {
+            self.set_err("压缩包里面就先不套娃啦喵~");
+            return;
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match archive::open_temp(&path) {
+            Ok(root) => {
+                let pane = &mut self.panes[self.active];
+                pane.path = root.clone();
+                pane.archive = Some(ArchiveView { origin: path, root });
+                pane.selected.clear();
+                pane.cursor = 0;
+                pane.offset = 0;
+                self.refresh(self.active);
+                self.set_ok(format!("进入压缩包 {} 啦喵~", fsx::clean(&name)));
+            }
+            Err(err) => self.set_err(format!("打不开这个压缩包喵：{err}")),
+        }
+    }
+
+    pub fn leave_archive(&mut self) -> bool {
+        let index = self.active;
+        let Some(view) = self.panes[index].archive.take() else { return false };
+        let origin = view.origin.clone();
+        let _ = std::fs::remove_dir_all(&view.root);
+        let pane = &mut self.panes[index];
+        pane.path = origin.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/"));
+        pane.selected.clear();
+        pane.offset = 0;
+        self.refresh(index);
+        if let Some(pos) = self.panes[index].entries.iter().position(|entry| entry.path == origin) {
+            self.panes[index].set_cursor(pos);
+        }
+        self.set_ok("离开压缩包啦喵~");
+        true
+    }
+
+    fn detach_archive(&mut self, index: usize, target: &Path) {
+        let Some(view) = &self.panes[index].archive else { return };
+        if target.starts_with(&view.root) {
+            return;
+        }
+        let view = self.panes[index].archive.take().unwrap();
+        let _ = std::fs::remove_dir_all(&view.root);
+    }
+
+    pub fn jump_to(&mut self, path: PathBuf) {
+        let index = self.active;
+        if path.is_dir() {
+            self.enter_dir(index, path);
+            return;
+        }
+        let Some(parent) = path.parent().map(Path::to_path_buf) else { return };
+        self.detach_archive(index, &parent);
+        let pane = &mut self.panes[index];
+        pane.path = parent;
+        pane.selected.clear();
+        pane.offset = 0;
+        self.refresh(index);
+        if let Some(pos) = self.panes[index].entries.iter().position(|entry| entry.path == path) {
+            self.panes[index].set_cursor(pos);
+        }
+    }
+
+    pub fn open_search(&mut self) {
+        let base = self.panes[self.active].path.clone();
+        let label = self.panes[self.active].display_path();
+        self.modal = Modal::Search(SearchModal {
+            base,
+            label,
+            chars: Vec::new(),
+            cursor: 0,
+            results: Vec::new(),
+            selected: 0,
+            offset: 0,
+            truncated: false,
+            recursive: false,
+            error: None,
+        });
+    }
+
+    pub fn search_refresh(&mut self) {
+        let (query, recursive) = match &self.modal {
+            Modal::Search(search) => (search.chars.iter().collect::<String>(), search.recursive),
+            _ => return,
+        };
+        let show_hidden = self.settings.show_hidden;
+        if query.trim().is_empty() {
+            if let Modal::Search(search) = &mut self.modal {
+                search.results.clear();
+                search.truncated = false;
+                search.selected = 0;
+                search.offset = 0;
+                search.error = None;
+            }
+            return;
+        }
+        if !recursive {
+            let needle = query.trim().to_lowercase();
+            let results: Vec<PathBuf> = self.panes[self.active]
+                .entries
+                .iter()
+                .filter(|entry| entry.name.to_lowercase().contains(&needle))
+                .map(|entry| entry.path.clone())
+                .collect();
+            if let Modal::Search(search) = &mut self.modal {
+                search.selected = 0;
+                search.offset = 0;
+                search.error = None;
+                search.results = results;
+                search.truncated = false;
+            }
+            return;
+        }
+        let base = match &self.modal {
+            Modal::Search(search) => search.base.clone(),
+            _ => return,
+        };
+        let (results, truncated) = fsx::search(&base, show_hidden, &query, 500);
+        if let Modal::Search(search) = &mut self.modal {
+            search.selected = 0;
+            search.offset = 0;
+            search.error = None;
+            search.results = results;
+            search.truncated = truncated;
+        }
+    }
+
+    pub fn toggle_search_scope(&mut self) {
+        if let Modal::Search(search) = &mut self.modal {
+            search.recursive = !search.recursive;
+        }
+        self.search_refresh();
+    }
+
+    pub fn set_search_scope(&mut self, recursive: bool) {
+        if let Modal::Search(search) = &mut self.modal {
+            if search.recursive != recursive {
+                search.recursive = recursive;
+            }
+        }
+        self.search_refresh();
+    }
+
+    pub fn search_move(&mut self, delta: isize) {
+        if let Modal::Search(search) = &mut self.modal {
+            if search.results.is_empty() {
+                return;
+            }
+            let last = search.results.len() - 1;
+            search.selected = (search.selected as isize + delta).clamp(0, last as isize) as usize;
+        }
+    }
+
+    pub fn search_apply(&mut self) {
+        let modal = std::mem::replace(&mut self.modal, Modal::None);
+        let Modal::Search(search) = modal else { return };
+        let Some(path) = search.results.get(search.selected).cloned() else {
+            self.set_err("还没有找到东西喵");
+            return;
+        };
+        self.jump_to(path);
+    }
+
+    pub fn search_select(&mut self, index: usize) {
+        if let Modal::Search(search) = &mut self.modal {
+            if index < search.results.len() {
+                search.selected = index;
+            }
         }
     }
 
@@ -169,6 +366,7 @@ impl App {
     }
 
     pub fn enter_dir(&mut self, index: usize, path: PathBuf) {
+        self.detach_archive(index, &path);
         let pane = &mut self.panes[index];
         pane.path = path;
         pane.selected.clear();
@@ -180,6 +378,12 @@ impl App {
 
     pub fn go_parent(&mut self) {
         let index = self.active;
+        if let Some(view) = &self.panes[index].archive {
+            if self.panes[index].path == view.root {
+                self.leave_archive();
+                return;
+            }
+        }
         let old = self.panes[index].path.clone();
         let Some(parent) = old.parent() else {
             self.set_ok("已经在最顶上啦喵~");
@@ -200,6 +404,13 @@ impl App {
     }
 
     pub fn open_info(&mut self) {
+        let pane = &self.panes[self.active];
+        if pane.selected.len() > 1 {
+            let paths = pane.selected_paths();
+            let summary = fsx::summarize(&paths);
+            self.modal = Modal::MultiInfo(MultiInfoModal { paths, scroll: 0, summary });
+            return;
+        }
         let Some(path) = self.single_target() else {
             self.set_err("一次只看一个东西的详情喵");
             return;
@@ -212,6 +423,127 @@ impl App {
                 info: None,
                 error: Some(format!("读不到详情喵：{err}")),
             }),
+        }
+    }
+
+    pub fn open_bookmarks(&mut self) {
+        self.modal = Modal::Bookmarks(BookmarksModal { chars: Vec::new(), cursor: 0, selected: 0 });
+    }
+
+    pub fn bookmark_matches(&self) -> Vec<usize> {
+        let query = match &self.modal {
+            Modal::Bookmarks(bookmarks) => bookmarks.chars.iter().collect::<String>().to_lowercase(),
+            _ => String::new(),
+        };
+        self.settings
+            .bookmarks
+            .iter()
+            .enumerate()
+            .filter(|(_, path)| query.is_empty() || path.to_string_lossy().to_lowercase().contains(&query))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    pub fn bookmark_add(&mut self) {
+        let pane = &self.panes[self.active];
+        if pane.archive.is_some() {
+            self.set_err("压缩包里先不收藏啦喵");
+            return;
+        }
+        let mut targets = pane.selected_paths();
+        if targets.is_empty() {
+            targets.push(pane.path.clone());
+        }
+        let mut added = 0;
+        for path in targets {
+            if self.settings.bookmarks.iter().any(|item| item == &path) {
+                continue;
+            }
+            self.settings.bookmarks.push(path);
+            added += 1;
+        }
+        if added == 0 {
+            self.set_ok("已经收藏过啦喵~");
+            return;
+        }
+        self.save_config();
+        self.set_ok(format!("收藏了 {added} 个书签喵~"));
+    }
+
+    pub fn bookmark_move(&mut self, delta: isize) {
+        let len = self.bookmark_matches().len();
+        if let Modal::Bookmarks(bookmarks) = &mut self.modal {
+            if len == 0 {
+                return;
+            }
+            bookmarks.selected = (bookmarks.selected as isize + delta).clamp(0, len as isize - 1) as usize;
+        }
+    }
+
+    pub fn bookmark_apply(&mut self) {
+        let modal = std::mem::replace(&mut self.modal, Modal::None);
+        let Modal::Bookmarks(bookmarks) = modal else { return };
+        let matches = match &self.modal {
+            _ => self
+                .settings
+                .bookmarks
+                .iter()
+                .enumerate()
+                .filter(|(_, path)| {
+                    let query = bookmarks.chars.iter().collect::<String>().to_lowercase();
+                    query.is_empty() || path.to_string_lossy().to_lowercase().contains(&query)
+                })
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>(),
+        };
+        let Some(index) = matches.get(bookmarks.selected).copied() else {
+            self.set_err("还没有这个书签喵");
+            return;
+        };
+        let path = self.settings.bookmarks[index].clone();
+        if !crate::fsx::lexists(&path) {
+            self.set_err(format!("书签指向的东西不见啦：{}", path.display()));
+            return;
+        }
+        self.jump_to(path);
+        self.set_ok("顺着书签跳过来啦喵~");
+    }
+
+    pub fn bookmark_delete(&mut self) {
+        let matches = match &self.modal {
+            Modal::Bookmarks(bookmarks) => {
+                let query = bookmarks.chars.iter().collect::<String>().to_lowercase();
+                self.settings
+                    .bookmarks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, path)| query.is_empty() || path.to_string_lossy().to_lowercase().contains(&query))
+                    .map(|(index, _)| index)
+                    .collect::<Vec<_>>()
+            }
+            _ => return,
+        };
+        let selected = match &self.modal {
+            Modal::Bookmarks(bookmarks) => bookmarks.selected,
+            _ => return,
+        };
+        let Some(index) = matches.get(selected).copied() else { return };
+        if index < self.settings.bookmarks.len() {
+            let path = self.settings.bookmarks.remove(index);
+            self.save_config();
+            if let Modal::Bookmarks(bookmarks) = &mut self.modal {
+                bookmarks.selected = bookmarks.selected.min(self.settings.bookmarks.len().saturating_sub(1));
+            }
+            self.set_ok(format!("把书签移走啦喵~ {}", crate::ui::pretty_path(&path)));
+        }
+    }
+
+    pub fn bookmark_select_index(&mut self, index: usize) {
+        let matches = self.bookmark_matches();
+        if let Some(position) = matches.iter().position(|item| *item == index) {
+            if let Modal::Bookmarks(bookmarks) = &mut self.modal {
+                bookmarks.selected = position;
+            }
         }
     }
 

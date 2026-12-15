@@ -184,6 +184,36 @@ pub fn glyph(kind: Kind) -> &'static str {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct IconRules {
+    pub files: Vec<(String, String)>,
+    pub extensions: Vec<(String, String)>,
+    pub dirs: Vec<(String, String)>,
+}
+
+impl IconRules {
+    pub fn icon_for(&self, name: &str, is_dir: bool) -> Option<String> {
+        let lower = name.to_lowercase();
+        if is_dir {
+            return self.dirs.iter().find(|(key, _)| *key == lower).map(|(_, icon)| icon.clone());
+        }
+        if let Some((_, icon)) = self.files.iter().find(|(key, _)| *key == lower) {
+            return Some(icon.clone());
+        }
+        let mut best: Option<&(String, String)> = None;
+        for rule in &self.extensions {
+            let (key, _) = rule;
+            let fits = lower.len() > key.len() + 1
+                && lower.ends_with(key)
+                && lower.as_bytes()[lower.len() - key.len() - 1] == b'.';
+            if fits && best.is_none_or(|current| key.len() > current.0.len()) {
+                best = Some(rule);
+            }
+        }
+        best.map(|(_, icon)| icon.clone())
+    }
+}
+
 pub struct Entry {
     pub path: PathBuf,
     pub name: String,
@@ -192,6 +222,7 @@ pub struct Entry {
     pub size: u64,
     pub modified: Option<SystemTime>,
     pub kind: Kind,
+    pub icon: Option<String>,
     pub meta_loaded: bool,
 }
 
@@ -221,6 +252,7 @@ pub fn read_entries(
     show_hidden: bool,
     dirs_first: bool,
     sort: SortMode,
+    icons: &IconRules,
 ) -> io::Result<Vec<Entry>> {
     let eager_meta = matches!(sort, SortMode::Size | SortMode::Modified);
     let mut out = Vec::new();
@@ -236,7 +268,8 @@ pub fn read_entries(
         let is_symlink = file_type.is_symlink();
         let is_dir = file_type.is_dir();
         let kind = classify(&path, is_dir, is_symlink, None);
-        let mut entry = Entry { path, name, is_dir, is_symlink, size: 0, modified: None, kind, meta_loaded: false };
+        let icon = icons.icon_for(&raw_name, is_dir);
+        let mut entry = Entry { path, name, is_dir, is_symlink, size: 0, modified: None, kind, icon, meta_loaded: false };
         if eager_meta || is_symlink {
             entry.load_meta();
         }
@@ -272,10 +305,25 @@ fn classify(path: &Path, is_dir: bool, is_symlink: bool, meta: Option<&fs::Metad
         return dir_kind(&name);
     }
     match name.as_str() {
-        "dockerfile" | "containerfile" => return Kind::Docker,
-        "makefile" | "gnumakefile" | "justfile" => return Kind::Make,
+        "dockerfile" | "containerfile" | ".dockerignore" => return Kind::Docker,
+        "makefile" | "gnumakefile" | "justfile" | "procfile" => return Kind::Make,
         "cmakelists.txt" => return Kind::CMake,
-        "license" | "licence" | "copying" => return Kind::License,
+        "license" | "licence" | "copying" | "notice" | "authors" | "contributors" => return Kind::License,
+        "cargo.toml" | "cargo.lock" => return Kind::Rust,
+        "package.json" | "package-lock.json" | "yarn.lock" | "pnpm-lock.yaml" | "bun.lockb" => {
+            return Kind::Package;
+        }
+        "pyproject.toml" | "pipfile" | "setup.py" | "requirements.txt" | "poetry.lock" => return Kind::Python,
+        "go.mod" | "go.sum" => return Kind::Go,
+        "docker-compose.yml" | "docker-compose.yaml" | "compose.yml" | "compose.yaml" => return Kind::Docker,
+        "tsconfig.json" | "deno.json" => return Kind::Typescript,
+        "pom.xml" | "build.gradle" | "settings.gradle" | "gradle.properties" => return Kind::Java,
+        "gemfile" | "rakefile" | "gemfile.lock" => return Kind::Ruby,
+        "composer.json" | "composer.lock" => return Kind::Php,
+        ".editorconfig" | ".npmrc" | ".yarnrc" | ".prettierrc" | ".prettierignore" | ".vimrc" => {
+            return Kind::Config;
+        }
+        ".eslintrc" | ".eslintrc.js" | ".eslintrc.json" | ".babelrc" => return Kind::Javascript,
         ".gitignore" | ".gitattributes" | ".gitmodules" | ".gitconfig" => return Kind::Git,
         ".bashrc" | ".zshrc" | ".profile" | ".bash_profile" | ".zprofile" => return Kind::Shell,
         _ => {}
@@ -288,49 +336,56 @@ fn classify(path: &Path, is_dir: bool, is_symlink: bool, meta: Option<&fs::Metad
     }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
-        "rs" => Kind::Rust,
-        "py" | "pyi" | "pyw" => Kind::Python,
-        "js" | "mjs" | "cjs" | "jsx" | "vue" => Kind::Javascript,
+        "rs" | "ron" => Kind::Rust,
+        "py" | "pyi" | "pyw" | "ipynb" => Kind::Python,
+        "js" | "mjs" | "cjs" | "jsx" | "vue" | "svelte" | "astro" | "coffee" | "civet" => Kind::Javascript,
         "ts" | "tsx" | "mts" | "cts" => Kind::Typescript,
         "go" => Kind::Go,
         "java" | "kt" | "kts" | "scala" | "groovy" | "swift" | "zig" => Kind::Java,
         "vim" | "el" | "clj" | "cljs" | "cljc" | "hs" | "lhs" | "ml" | "mli" | "ex" | "exs"
         | "erl" | "hrl" | "fs" | "fsx" | "cs" | "nim" | "v" | "sol" | "dart" | "r" | "jl"
-        | "pl" | "pm" | "tcl" | "awk" => Kind::Source,
+        | "pl" | "pm" | "tcl" | "awk" | "graphql" | "gql" | "proto" | "thrift" | "asm" | "s"
+        | "nix" | "d" | "hx" | "pas" | "vb" | "f" | "f90" | "for" | "cob" | "adb" | "ads"
+        | "sml" | "scm" | "rkt" | "lisp" => Kind::Source,
         "php" => Kind::Php,
         "rb" => Kind::Ruby,
         "lua" => Kind::Lua,
         "c" | "h" | "m" => Kind::C,
         "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Kind::Cpp,
-        "html" | "htm" | "xhtml" => Kind::Html,
-        "css" | "scss" | "sass" | "less" => Kind::Css,
-        "sh" | "bash" | "zsh" | "fish" | "ksh" => Kind::Shell,
-        "toml" | "yaml" | "yml" | "json" | "jsonc" | "ini" | "conf" | "cfg" | "desktop" => Kind::Config,
+        "html" | "htm" | "xhtml" | "hbs" | "ejs" | "pug" | "svelte.html" => Kind::Html,
+        "css" | "scss" | "sass" | "less" | "styl" => Kind::Css,
+        "sh" | "bash" | "zsh" | "fish" | "ksh" | "ps1" | "psm1" | "bat" | "cmd" | "nu" => Kind::Shell,
+        "toml" | "yaml" | "yml" | "json" | "jsonc" | "json5" | "ini" | "conf" | "cfg" | "desktop"
+        | "xml" | "plist" | "properties" | "service" => Kind::Config,
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" | "tif" | "tiff" => {
             Kind::Image
         }
         "mp4" | "mkv" | "mov" | "webm" | "avi" | "flv" | "m4v" | "wmv" => Kind::Video,
         "mp3" | "flac" | "wav" | "ogg" | "m4a" | "opus" | "aac" | "wma" => Kind::Audio,
         "zip" | "tar" | "gz" | "xz" | "zst" | "zstd" | "7z" | "rar" | "bz2" | "tgz" | "tbz2"
-        | "txz" => Kind::Archive,
-        "deb" | "rpm" | "apk" | "pkg" | "snap" | "flatpak" | "appimage" => Kind::Package,
-        "iso" | "img" | "dmg" => Kind::Disk,
+        | "tbz" | "txz" | "tzst" | "jar" | "war" | "ear" | "cbz" | "cbr" | "cab" | "ar"
+        | "cpio" | "lz" | "lzma" | "lzo" | "z" | "chm" => Kind::Archive,
+        "deb" | "rpm" | "apk" | "pkg" | "snap" | "flatpak" | "appimage" | "msi" => Kind::Package,
+        "iso" | "img" | "dmg" | "vhd" | "vdi" | "qcow2" | "raw" => Kind::Disk,
         "pdf" => Kind::Pdf,
-        "doc" | "docx" | "odt" | "rtf" | "pages" => Kind::Document,
-        "xls" | "xlsx" | "ods" | "numbers" => Kind::Spreadsheet,
+        "doc" | "docx" | "odt" | "rtf" | "pages" | "epub" | "mobi" | "azw3" | "djvu" | "tex"
+        | "typ" => Kind::Document,
+        "xls" | "xlsx" | "xlsm" | "ods" | "numbers" => Kind::Spreadsheet,
         "ppt" | "pptx" | "odp" | "keynote" => Kind::Presentation,
-        "db" | "sqlite" | "sqlite3" | "mdb" => Kind::Database,
+        "db" | "sqlite" | "sqlite3" | "sqlitedb" | "mdb" | "mdbx" | "ldb" => Kind::Database,
         "sql" => Kind::Sql,
-        "ttf" | "otf" | "woff" | "woff2" | "eot" => Kind::Font,
+        "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2" | "eot" | "pfb" | "pfm" => Kind::Font,
         "log" => Kind::Log,
-        "csv" | "tsv" => Kind::Csv,
+        "csv" | "tsv" | "psv" => Kind::Csv,
         "md" | "markdown" | "mdx" => Kind::Markdown,
-        "txt" | "rst" | "org" | "adoc" => Kind::Text,
+        "txt" | "text" | "rst" | "org" | "adoc" | "srt" | "vtt" | "ass" | "ssa" | "nfo"
+        | "ics" | "patch" | "diff" => Kind::Text,
         "lock" => Kind::Lock,
-        "gitignore" | "gitattributes" | "gitmodules" => Kind::Git,
-        "pem" | "key" | "p12" | "pfx" => Kind::Key,
-        "crt" | "cer" | "der" => Kind::Cert,
-        "exe" | "bin" | "o" | "so" | "dylib" | "a" | "dll" | "class" | "wasm" => Kind::Binary,
+        "gitignore" | "gitattributes" | "gitmodules" | "gitkeep" => Kind::Git,
+        "pem" | "key" | "p12" | "pfx" | "asc" | "gpg" | "kdbx" => Kind::Key,
+        "crt" | "cer" | "der" | "p7b" | "p7c" | "jks" => Kind::Cert,
+        "exe" | "bin" | "o" | "so" | "dylib" | "a" | "dll" | "class" | "wasm" | "elf" | "pyc"
+        | "pyo" | "dex" | "part" | "crdownload" | "torrent" => Kind::Binary,
         _ => {
             if meta.is_some_and(executable) {
                 Kind::Exec
@@ -343,8 +398,9 @@ fn classify(path: &Path, is_dir: bool, is_symlink: bool, meta: Option<&fs::Metad
 
 fn dir_kind(name: &str) -> Kind {
     match name {
-        ".git" => Kind::DirGit,
-        ".config" | ".local" | "config" | "etc" => Kind::DirConfig,
+        ".git" | ".github" | ".gitlab" => Kind::DirGit,
+        ".config" | ".local" | "config" | "etc" | ".vscode" | ".idea" | ".cargo" | ".rustup"
+        | ".npm" | ".gradle" | ".m2" => Kind::DirConfig,
         ".ssh" | ".gnupg" | "keys" => Kind::DirKey,
         "downloads" | "download" => Kind::DirDownload,
         "documents" | "docs" | "document" => Kind::DirDocument,
@@ -355,8 +411,10 @@ fn dir_kind(name: &str) -> Kind {
         "home" => Kind::DirHome,
         "target" | "build" | "dist" | "out" | "bin" | "obj" => Kind::DirBuild,
         "node_modules" | "vendor" | "packages" | "venv" | ".venv" => Kind::DirNode,
-        "src" | "source" | "sources" | "include" => Kind::DirSource,
-        "archive" | "archives" | "backups" | "backup" => Kind::DirArchive,
+        "src" | "source" | "sources" | "include" | "projects" | "project" | "workspace"
+        | "workspaces" | "repos" | "code" | "dev" | "tests" | "test" | "spec" | "examples"
+        | "scripts" | "tools" | "assets" | "public" | "static" | "resources" => Kind::DirSource,
+        "archive" | "archives" |         "backups" | "backup" | "logs" => Kind::DirArchive,
         "tmp" | "temp" | "cache" | ".cache" => Kind::DirTemp,
         _ => Kind::Dir,
     }
@@ -636,6 +694,61 @@ fn format_time(time: SystemTime) -> String {
     }
 }
 
+pub fn is_image(path: &Path) -> bool {
+    let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "avif" | "tif" | "tiff" | "svg" | "qoi"
+    )
+}
+
+pub fn search(base: &Path, show_hidden: bool, query: &str, limit: usize) -> (Vec<PathBuf>, bool) {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return (Vec::new(), false);
+    }
+    let mut found = Vec::new();
+    let mut stack = vec![base.to_path_buf()];
+    let mut visited = 0usize;
+    let mut truncated = false;
+    while let Some(dir) = stack.pop() {
+        let Ok(iter) = fs::read_dir(&dir) else { continue };
+        for item in iter {
+            let Ok(item) = item else { continue };
+            visited += 1;
+            if visited > 60_000 {
+                truncated = true;
+                break;
+            }
+            let raw_name = item.file_name().to_string_lossy().into_owned();
+            if !show_hidden && raw_name.starts_with('.') {
+                continue;
+            }
+            let path = item.path();
+            let Ok(file_type) = item.file_type() else { continue };
+            let rel = path
+                .strip_prefix(base)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .to_lowercase();
+            if rel.contains(&needle) {
+                found.push(path.clone());
+                if found.len() >= limit {
+                    truncated = true;
+                    break;
+                }
+            }
+            if file_type.is_dir() {
+                stack.push(path);
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+    (found, truncated)
+}
+
 pub fn move_path(src: &Path, dst: &Path, overwrite: bool) -> io::Result<()> {
     if lexists(dst) {
         if !overwrite {
@@ -654,3 +767,58 @@ pub fn move_path(src: &Path, dst: &Path, overwrite: bool) -> io::Result<()> {
     }
 }
 
+
+pub struct Summary {
+    pub files: usize,
+    pub dirs: usize,
+    pub links: usize,
+    pub bytes: u64,
+    pub missing: usize,
+}
+
+pub fn summarize(paths: &[PathBuf]) -> Summary {
+    let mut summary = Summary {
+        files: 0,
+        dirs: 0,
+        links: 0,
+        bytes: 0,
+        missing: 0,
+    };
+    let mut stack: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            summary.missing += 1;
+            continue;
+        };
+        let file_type = meta.file_type();
+        if file_type.is_symlink() {
+            summary.links += 1;
+            summary.bytes += meta.len();
+        } else if file_type.is_dir() {
+            summary.dirs += 1;
+            stack.push(path.clone());
+        } else {
+            summary.files += 1;
+            summary.bytes += meta.len();
+        }
+    }
+    while let Some(dir) = stack.pop() {
+        let Ok(iter) = fs::read_dir(&dir) else { continue };
+        for item in iter {
+            let Ok(item) = item else { continue };
+            let Ok(meta) = fs::symlink_metadata(item.path()) else { continue };
+            let file_type = meta.file_type();
+            if file_type.is_symlink() {
+                summary.links += 1;
+                summary.bytes += meta.len();
+            } else if file_type.is_dir() {
+                summary.dirs += 1;
+                stack.push(item.path());
+            } else {
+                summary.files += 1;
+                summary.bytes += meta.len();
+            }
+        }
+    }
+    summary
+}

@@ -216,7 +216,7 @@ fn draw_panel(
         )),
         Line::from(Span::styled(
             match modal.category {
-                0 => "挑一个喜欢的颜色，改动立刻铺满整个界面",
+                0 => "配色、列表信息和看图协议都住在这里",
                 1 => "决定列表里先看到谁、藏起谁",
                 2 => "控制危险操作和被叫出来的编辑器",
                 _ => "67 的版本信息与使用小提示",
@@ -351,6 +351,7 @@ fn option_defs(category: usize) -> Vec<(&'static str, &'static str, &'static str
         0 => vec![
             ("\u{f1fc}", "配色主题", "Catppuccin 家族与紫糖，左右切换立刻生效"),
             ("\u{f0ce}", "显示大小与时间", "列表里显示体积和修改时间两列"),
+            ("\u{f03e}", "看图协议", "全屏看图用 Kitty 图形或 Chafa 字符渲染"),
         ],
         1 => vec![
             ("\u{f06e}", "显示隐藏文件", "把以 . 开头的小秘密也放出来"),
@@ -369,6 +370,7 @@ fn value_text(category: usize, index: usize, settings: &SettingsData, theme: The
     let (text, color) = match (category, index) {
         (0, 0) => (format!("{}  ›", theme::theme(settings.theme).name), theme.accent2),
         (0, 1) => toggle_span(settings.show_meta, theme),
+        (0, 2) => (settings.graphics.label().to_string(), theme.peach),
         (1, 0) => toggle_span(settings.show_hidden, theme),
         (1, 1) => (settings.sort.label().to_string(), theme.blue),
         (1, 2) => toggle_span(settings.dirs_first, theme),

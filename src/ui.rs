@@ -75,7 +75,7 @@ fn draw_pane(
     hits: &mut Vec<(Rect, Hit)>,
 ) {
     let border = if active { theme.accent } else { theme.surface1 };
-    let path = pretty_path(&pane.path);
+    let path = pane.display_path();
     let max_path = area.width.saturating_sub(6);
     let title = Line::from(vec![
         Span::raw(" "),
@@ -189,7 +189,10 @@ fn draw_pane(
         let bar = if selected_row { "\u{258c}" } else { " " };
         let mut name = vec![
             Span::styled(if marked { "\u{f111} " } else { "  " }, Style::new().fg(theme.accent)),
-            Span::styled(fsx::glyph(entry.kind), Style::new().fg(file_color(entry.kind, theme))),
+            Span::styled(
+                entry.icon.as_deref().unwrap_or(fsx::glyph(entry.kind)),
+                Style::new().fg(file_color(entry.kind, theme)),
+            ),
             Span::raw(" "),
             Span::styled(
                 entry.name.as_str(),
@@ -291,7 +294,8 @@ fn draw_footer(
     }
 
     let hints = [
-        (Hint::Parent, "h", "上级"),
+        (Hint::Search, "/", "搜索"),
+        (Hint::Bookmarks, "b", "书签"),
         (Hint::Menu, "m", "菜单"),
         (Hint::Settings, "F2", "设置"),
         (Hint::Help, "?", "帮助"),
