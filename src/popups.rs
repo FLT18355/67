@@ -366,10 +366,17 @@ pub fn draw_multi_info(
                 Span::raw("  "),
                 Span::styled("总大小  ", Style::new().fg(theme.overlay)),
                 Span::styled(
-                    fsx::human_size(summary.bytes),
+                    if modal.pending {
+                        "统计中…".to_string()
+                    } else {
+                        fsx::human_size(summary.bytes)
+                    },
                     Style::new().fg(theme.accent2).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!("   {} 字节", summary.bytes), Style::new().fg(theme.overlay)),
+                Span::styled(
+                    if modal.pending { String::new() } else { format!("   {} 字节", summary.bytes) },
+                    Style::new().fg(theme.overlay),
+                ),
             ]),
             Line::from(vec![
                 Span::raw("  "),
@@ -554,5 +561,107 @@ pub fn draw_chmod(
         .style(Style::new().bg(theme.base)),
         Rect::new(inner.x, toggle_y + 1, inner.width, 1),
     );
+}
+
+// 音频转换小卡片喵~ 一排格式药丸，选中就亮起来
+pub fn draw_convert(
+    f: &mut Frame,
+    dialog: &crate::state::ConvertModal,
+    area: Rect,
+    theme: Theme,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    let _ = hits;
+    let width = 74u16.min(area.width.saturating_sub(4)).max(40);
+    let height = 15u16.min(area.height.saturating_sub(2)).max(10);
+    let rect = centered(area, width, height);
+    shadow(f, rect, area, theme);
+    f.render_widget(Clear, rect);
+    let title = format!("转音频格式 · {} 个文件", dialog.sources.len());
+    let foot = Line::from(" Enter 开始 · ↑↓ 换格式 · Esc 取消 ")
+        .alignment(Alignment::Right)
+        .style(Style::new().fg(theme.overlay));
+    let block = dialog_block(&title, theme, theme.accent2).title_bottom(foot);
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    if inner.height < 8 || inner.width < 30 {
+        return;
+    }
+
+    let first = dialog
+        .sources
+        .first()
+        .map(|path| fsx::clean(&path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()))
+        .unwrap_or_default();
+    let more = dialog.sources.len().saturating_sub(1);
+    let head = Line::from(vec![
+        Span::raw(" "),
+        Span::styled("\u{f001} ", Style::new().fg(theme.accent2)),
+        Span::styled(first, Style::new().fg(theme.text)),
+        Span::styled(
+            if more > 0 { format!("  等 {more} 个") } else { String::new() },
+            Style::new().fg(theme.overlay),
+        ),
+    ]);
+    let out = Line::from(vec![
+        Span::raw(" "),
+        Span::styled("\u{f07b} ", Style::new().fg(theme.blue)),
+        Span::styled("输出到 ", Style::new().fg(theme.overlay)),
+        Span::styled(pretty_path(&dialog.base), Style::new().fg(theme.subtext)),
+    ]);
+    f.render_widget(
+        Paragraph::new(vec![head, out, Line::from("")]).style(Style::new().bg(theme.mantle)),
+        Rect::new(inner.x, inner.y, inner.width, 3.min(inner.height)),
+    );
+
+    let mut x = inner.x + 1;
+    let chips_y = inner.y + 4;
+    for (index, format) in crate::media::AudioFormat::ALL.iter().enumerate() {
+        let label = format!(" {} ", format.label());
+        let chip_width = Line::from(label.clone()).width() as u16;
+        if x + chip_width > inner.right() - 1 {
+            break;
+        }
+        let selected = index == dialog.format;
+        let (bg, fg) = if selected {
+            (theme.accent, theme.base)
+        } else {
+            (theme.surface0, theme.subtext)
+        };
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                label,
+                Style::new().bg(bg).fg(fg).add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() }),
+            )))
+            .style(Style::new().bg(bg)),
+            Rect::new(x, chips_y, chip_width, 1),
+        );
+        x += chip_width + 1;
+    }
+
+    let note = crate::media::AudioFormat::ALL
+        .get(dialog.format)
+        .map(|format| format.note())
+        .unwrap_or("");
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("\u{f025} ", Style::new().fg(theme.accent2)),
+            Span::styled(note, Style::new().fg(theme.overlay)),
+        ]))
+        .style(Style::new().bg(theme.base)),
+        Rect::new(inner.x, chips_y + 2, inner.width, 1),
+    );
+
+    if let Some(err) = &dialog.error {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!(" {err}"),
+                Style::new().fg(theme.red),
+            )))
+            .style(Style::new().bg(theme.base)),
+            Rect::new(inner.x, chips_y + 3, inner.width, 1),
+        );
+    }
 }
 

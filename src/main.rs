@@ -5,6 +5,7 @@ mod archive_actions;
 mod dialogs;
 mod fsx;
 mod keys;
+mod media;
 mod mouse;
 mod overlays;
 mod popups;
@@ -143,7 +144,9 @@ fn run(left: PathBuf, right: PathBuf, cwd_file: Option<PathBuf>) -> io::Result<(
         if app.quit {
             break;
         }
-        if event::poll(Duration::from_millis(200))? {
+        let mut idle = true;
+        if event::poll(Duration::from_millis(120))? {
+            idle = false;
             let mut batch = 0;
             loop {
                 match event::read()? {
@@ -175,6 +178,16 @@ fn run(left: PathBuf, right: PathBuf, cwd_file: Option<PathBuf>) -> io::Result<(
                 }
             }
         }
+        // 后台小助手有话说就顺手收下喵~
+        if app.poll_git() {
+            dirty = true;
+        }
+        if app.poll_convert() {
+            dirty = true;
+        }
+        if app.poll_summary() {
+            dirty = true;
+        }
         if let Some(path) = app.editor.take() {
             tui.suspend()?;
             let result = run_editor(&path);
@@ -199,8 +212,13 @@ fn run(left: PathBuf, right: PathBuf, cwd_file: Option<PathBuf>) -> io::Result<(
         if app.tick() {
             dirty = true;
         }
+        // 没事干的时候才去写配置，按键就不用等磁盘啦喵~
+        if idle {
+            app.flush_config();
+        }
     }
     app.save_config();
+    app.flush_config();
     if let Some(path) = &cwd_file {
         let dir = app.exit_dir();
         let _ = std::fs::write(path, format!("{}\n", dir.to_string_lossy()));
@@ -368,6 +386,7 @@ fn print_help() {
          i          单个文件 / 文件夹的详细信息\n  \
          e / E      解压到当前 / 对面窗格\n  \
          z          打开压缩设置（tar / zip / 7z 等）\n  \
+         A          转音频格式（需要 ffmpeg）\n  \
          F2/,       全屏双栏设置\n  \
          F5         刷新\n  \
          ?          帮助\n  \

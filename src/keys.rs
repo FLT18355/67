@@ -22,6 +22,7 @@ impl App {
             Modal::MultiInfo(_) => 10,
             Modal::Bookmarks(_) => 11,
             Modal::Chmod(_) => 12,
+            Modal::Convert(_) => 13,
         };
         match mode {
             0 => self.key_main(key),
@@ -36,7 +37,8 @@ impl App {
             9 => self.key_search(key),
             10 => self.key_multi_info(key),
             11 => self.key_bookmarks(key),
-            _ => self.key_chmod(key),
+            12 => self.key_chmod(key),
+            _ => self.key_convert(key),
         }
     }
 
@@ -74,6 +76,8 @@ impl App {
             KeyCode::Char('e') if !ctrl => self.extract_selected(false),
             KeyCode::Char('E') => self.extract_selected(true),
             KeyCode::Char('z') if !ctrl => self.open_compress(),
+            // A 是按小音符的键喵~
+            KeyCode::Char('A') => self.open_convert(),
             KeyCode::F(2) | KeyCode::Char(',') => self.open_settings(),
             KeyCode::F(1) | KeyCode::Char('?') => self.modal = Modal::Help { scroll: 0 },
             KeyCode::F(5) => {
@@ -268,6 +272,17 @@ impl App {
                 dialog.cursor += 1;
                 dialog.error = None;
             }
+            _ => {}
+        }
+    }
+
+    // 音频转换小窗口的耳朵喵~ ↑↓ 换格式，Enter 开工
+    fn key_convert(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.modal = Modal::None,
+            KeyCode::Enter => self.apply_convert(),
+            KeyCode::Up | KeyCode::Left | KeyCode::Tab | KeyCode::BackTab => self.convert_cycle(-1),
+            KeyCode::Down | KeyCode::Right => self.convert_cycle(1),
             _ => {}
         }
     }

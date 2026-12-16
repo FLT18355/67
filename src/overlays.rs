@@ -44,6 +44,7 @@ pub fn draw_modal(f: &mut Frame, app: &mut App, area: Rect, theme: Theme) {
             draw_bookmarks(f, bookmarks, &app.settings.bookmarks, area, theme, &mut app.hits)
         }
         Modal::Chmod(chmod) => popups::draw_chmod(f, chmod, area, theme, &mut app.hits),
+        Modal::Convert(dialog) => popups::draw_convert(f, dialog, area, theme, &mut app.hits),
         Modal::Help { scroll } => draw_help(f, *scroll, area, theme),
     }
 }
@@ -197,13 +198,14 @@ fn action_color(action: MenuAction, theme: Theme) -> Color {
         MenuAction::Rename => theme.yellow,
         MenuAction::Delete | MenuAction::Quit => theme.red,
         MenuAction::ExtractHere | MenuAction::ExtractOther | MenuAction::Compress => theme.peach,
+        MenuAction::Convert => theme.teal,
         MenuAction::Parent | MenuAction::Refresh => theme.accent2,
         MenuAction::SelectAll => theme.accent,
         MenuAction::Settings => theme.accent2,
     }
 }
 
-const HELP: [(&str, &str); 25] = [
+const HELP: [(&str, &str); 26] = [
     ("↑↓ / jk", "上下浏览"),
     ("Enter / l", "编辑文件、进入文件夹 / 压缩包"),
     ("v", "全屏看图（图片文件）"),
@@ -223,6 +225,7 @@ const HELP: [(&str, &str); 25] = [
     ("x", "交给系统程序打开"),
     ("e / E", "解压到当前 / 对面窗格"),
     ("z", "打开压缩设置（多格式）"),
+    ("A", "转音频格式（ffmpeg）"),
     ("F2 / ,", "全屏双栏设置"),
     ("F5 / Ctrl+r", "刷新"),
     ("Esc", "清空选择 / 关闭弹窗"),

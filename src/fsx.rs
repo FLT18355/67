@@ -1,8 +1,9 @@
 // 文件世界的小工具箱喵~ 读取、搬运、称重都归这里管
-use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,6 +44,10 @@ impl SortMode {
 }
 
 pub fn clean(text: &str) -> String {
+    // 干净的名字直接抄一份，省得逐字跑一遍喵~
+    if !text.chars().any(|ch| ch.is_control() || matches!(ch as u32, 0x202a..=0x202e | 0x2066..=0x2069)) {
+        return text.to_string();
+    }
     text.chars()
         .map(|ch| {
             let bidi = matches!(ch as u32, 0x202a..=0x202e | 0x2066..=0x2069);
@@ -193,7 +198,15 @@ pub struct IconRules {
 
 impl IconRules {
     pub fn icon_for(&self, name: &str, is_dir: bool) -> Option<String> {
-        let lower = name.to_lowercase();
+        if name.chars().any(char::is_uppercase) {
+            let lower = name.to_lowercase();
+            return self.icon_for_lower(&lower, is_dir);
+        }
+        self.icon_for_lower(name, is_dir)
+    }
+
+    // 已经小写好的名字就直接用，少做一次转换喵~
+    pub fn icon_for_lower(&self, lower: &str, is_dir: bool) -> Option<String> {
         if is_dir {
             return self.dirs.iter().find(|(key, _)| *key == lower).map(|(_, icon)| icon.clone());
         }
@@ -217,6 +230,10 @@ impl IconRules {
 pub struct Entry {
     pub path: PathBuf,
     pub name: String,
+    /// 名字带点的小家伙就藏在这儿喵~
+    pub dot: bool,
+    /// 排小队用的小写名，比较时就不用再分配喵~
+    pub sort_key: String,
     pub is_dir: bool,
     pub is_symlink: bool,
     pub size: u64,
@@ -259,38 +276,66 @@ pub fn read_entries(
     let mut out = Vec::new();
     for item in fs::read_dir(dir)? {
         let Ok(item) = item else { continue };
-        let raw_name = item.file_name().to_string_lossy().into_owned();
-        if !show_hidden && raw_name.starts_with('.') {
-            continue;
-        }
-        let name = clean(&raw_name);
-        let path = item.path();
         let Ok(file_type) = item.file_type() else { continue };
         let is_symlink = file_type.is_symlink();
         let is_dir = file_type.is_dir();
-        let kind = classify(&path, is_dir, is_symlink, None);
-        let icon = icons.icon_for(&raw_name, is_dir);
-        let mut entry = Entry { path, name, is_dir, is_symlink, size: 0, modified: None, kind, icon, git: None, meta_loaded: false };
+        // 名字只小写一次，排序和图标都拿它来用喵~
+        let raw_name = item.file_name().to_string_lossy().into_owned();
+        let dot = raw_name.starts_with('.');
+        if !show_hidden && dot {
+            continue;
+        }
+        let name = clean(&raw_name);
+        let lower = if raw_name.bytes().any(|b| b.is_ascii_uppercase()) {
+            raw_name.to_ascii_lowercase()
+        } else {
+            raw_name.clone()
+        };
+        let path = item.path();
+        let kind = if is_symlink { Kind::Link } else { classify_lower(&lower, is_dir, None) };
+        let icon = icons.icon_for_lower(&lower, is_dir);
+        let mut entry = Entry {
+            path,
+            sort_key: lower,
+            name,
+            dot,
+            is_dir,
+            is_symlink,
+            size: 0,
+            modified: None,
+            kind,
+            icon,
+            git: None,
+            meta_loaded: false,
+        };
         if eager_meta || is_symlink {
             entry.load_meta();
         }
         out.push(entry);
     }
 
-    let rank = |entry: &Entry| u8::from(!(dirs_first && entry.is_dir));
+    // 排序不额外分配，直接拿现成的小写名比较喵~
+    let rank = |entry: &Entry| (u8::from(!(dirs_first && entry.is_dir)), entry.dot);
     match sort {
-        SortMode::Name => out.sort_by_cached_key(|entry| (rank(entry), entry.name.to_lowercase())),
-        SortMode::NameDesc => {
-            out.sort_by_cached_key(|entry| (rank(entry), Reverse(entry.name.to_lowercase())))
-        }
-        SortMode::Size => out.sort_by_cached_key(|entry| {
-            (rank(entry), Reverse(entry.size), entry.name.to_lowercase())
+        SortMode::Name => out.sort_unstable_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.sort_key.cmp(&b.sort_key))),
+        SortMode::NameDesc => out.sort_unstable_by(|a, b| {
+            rank(a).cmp(&rank(b)).then_with(|| b.sort_key.cmp(&a.sort_key))
         }),
-        SortMode::Modified => out.sort_by_cached_key(|entry| {
-            (rank(entry), Reverse(entry.modified), entry.name.to_lowercase())
+        SortMode::Size => out.sort_unstable_by(|a, b| {
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| b.size.cmp(&a.size))
+                .then_with(|| a.sort_key.cmp(&b.sort_key))
+        }),
+        SortMode::Modified => out.sort_unstable_by(|a, b| {
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| b.modified.cmp(&a.modified))
+                .then_with(|| a.sort_key.cmp(&b.sort_key))
         }),
     }
     Ok(out)
+
 }
 
 fn classify(path: &Path, is_dir: bool, is_symlink: bool, meta: Option<&fs::Metadata>) -> Kind {
@@ -302,10 +347,15 @@ fn classify(path: &Path, is_dir: bool, is_symlink: bool, meta: Option<&fs::Metad
         .and_then(|name| name.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    classify_lower(&name, is_dir, meta)
+}
+
+// 已经小写好的名字直接判断，省得每个文件再转换一次喵~
+fn classify_lower(name: &str, is_dir: bool, meta: Option<&fs::Metadata>) -> Kind {
     if is_dir {
-        return dir_kind(&name);
+        return dir_kind(name);
     }
-    match name.as_str() {
+    match name {
         "dockerfile" | "containerfile" | ".dockerignore" => return Kind::Docker,
         "makefile" | "gnumakefile" | "justfile" | "procfile" => return Kind::Make,
         "cmakelists.txt" => return Kind::CMake,
@@ -335,8 +385,11 @@ fn classify(path: &Path, is_dir: bool, is_symlink: bool, meta: Option<&fs::Metad
     if name == "readme" || name.starts_with("readme.") {
         return Kind::Markdown;
     }
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    match ext.as_str() {
+    let ext = match name.rfind('.') {
+        Some(pos) if pos + 1 < name.len() => &name[pos + 1..],
+        _ => "",
+    };
+    match ext {
         "rs" | "ron" => Kind::Rust,
         "py" | "pyi" | "pyw" | "ipynb" => Kind::Python,
         "js" | "mjs" | "cjs" | "jsx" | "vue" | "svelte" | "astro" | "coffee" | "civet" => Kind::Javascript,
@@ -679,20 +732,60 @@ fn symbolic_mode(mode: u32, file_type: &fs::FileType) -> String {
     out
 }
 
+// 时间格式化不再去叫 date 小帮手啦，省下一次 fork 喵~
+// 时区偏移只问系统一次，之后全靠小算盘
+fn local_offset() -> i64 {
+    static OFFSET: LazyLock<i64> = LazyLock::new(|| {
+        let offset = || -> Option<i64> {
+            let text = std::process::Command::new("date").arg("+%z").output().ok()?;
+            let text = String::from_utf8(text.stdout).ok()?;
+            let text = text.trim().to_string();
+            let sign = match text.as_bytes().first() {
+                Some(b'+') => 1,
+                Some(b'-') => -1,
+                _ => return None,
+            };
+            let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+            if digits.len() < 2 {
+                return None;
+            }
+            let hours: i64 = digits.get(..2)?.parse().ok()?;
+            let mins: i64 = digits.get(2..4).unwrap_or("0").parse().unwrap_or(0);
+            Some(sign * (hours * 3600 + mins * 60))
+        };
+        offset().unwrap_or(0)
+    });
+    *OFFSET
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    ((if m <= 2 { y + 1 } else { y }), m as u32, d as u32)
+}
+
 fn format_time(time: SystemTime) -> String {
     let secs = match time.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(duration) => duration.as_secs(),
+        Ok(duration) => duration.as_secs() as i64,
         Err(_) => return "—".into(),
     };
-    let output = std::process::Command::new("date")
-        .arg("-d")
-        .arg(format!("@{secs}"))
-        .arg("+%Y-%m-%d %H:%M:%S")
-        .output();
-    match output {
-        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).trim().to_string(),
-        _ => format!("@{secs}"),
-    }
+    let local = secs + local_offset();
+    let days = local.div_euclid(86_400);
+    let rem = local.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 pub fn is_image(path: &Path) -> bool {
@@ -862,17 +955,57 @@ impl GitStatus {
     }
 }
 
-pub fn git_status(dir: &Path) -> Option<GitStatus> {
+// 往上找 .git 小旗子，找到就是仓库啦喵~
+pub fn git_root(dir: &Path) -> Option<PathBuf> {
     let mut current = Some(dir);
-    let mut root = None;
     while let Some(path) = current {
         if path.join(".git").exists() {
-            root = Some(path.to_path_buf());
-            break;
+            return Some(path.to_path_buf());
         }
         current = path.parent();
     }
-    let Some(root) = root else { return None };
+    None
+}
+
+// 把 git 状态整理成两张小表：改了哪些文件、哪些文件夹里藏着改动
+#[derive(Default)]
+pub struct GitMarks {
+    pub files: HashMap<PathBuf, String>,
+    pub dirs: HashSet<PathBuf>,
+}
+
+impl GitMarks {
+    pub fn build(root: &Path, status: &GitStatus) -> Self {
+        let mut marks = GitMarks::default();
+        for file in &status.files {
+            marks.files.entry(file.abs.clone()).or_insert_with(|| file.code.clone());
+            let mut parent = file.abs.parent();
+            while let Some(dir) = parent {
+                if !marks.dirs.insert(dir.to_path_buf()) {
+                    break;
+                }
+                if dir == root {
+                    break;
+                }
+                parent = dir.parent();
+            }
+        }
+        marks
+    }
+
+    pub fn code_for(&self, entry: &Entry) -> Option<String> {
+        if let Some(code) = self.files.get(&entry.path) {
+            return Some(code.clone());
+        }
+        if entry.is_dir && self.dirs.contains(&entry.path) {
+            return Some("•".to_string());
+        }
+        None
+    }
+}
+
+pub fn git_status(dir: &Path) -> Option<GitStatus> {
+    let root = git_root(dir)?;
     let output = std::process::Command::new("git")
         .args(["--no-optional-locks", "-C"])
         .arg(dir)

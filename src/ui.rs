@@ -39,7 +39,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_pane(f, &mut app.panes[0], 0, app.active == 0, theme, cols[0], interactive, app.settings.show_meta, &mut app.hits);
     draw_gap(f, cols[1], theme);
     draw_pane(f, &mut app.panes[1], 1, app.active == 1, theme, cols[2], interactive, app.settings.show_meta, &mut app.hits);
-    draw_footer(f, rows[2], theme, app.message.as_ref(), interactive, &mut app.hits);
+    draw_footer(f, rows[2], theme, app.message.as_ref(), app.converting, interactive, &mut app.hits);
     overlays::draw_modal(f, app, area, theme);
 }
 
@@ -218,9 +218,20 @@ fn draw_pane(
         name.push(Span::styled(
             entry.name.as_str(),
             if entry.is_dir {
-                Style::new().fg(if marked { theme.accent } else { theme.text }).add_modifier(Modifier::BOLD)
+                Style::new()
+                    .fg(if marked {
+                        theme.accent
+                    } else if entry.dot {
+                        theme.accent2
+                    } else {
+                        theme.text
+                    })
+                    .add_modifier(Modifier::BOLD)
             } else if marked {
                 Style::new().fg(theme.accent)
+            } else if entry.dot {
+                // 点文件披上小紫粉的斗篷，一眼就认出来喵~
+                Style::new().fg(theme.accent2)
             } else {
                 Style::new().fg(theme.text)
             },
@@ -317,6 +328,7 @@ fn draw_footer(
     area: Rect,
     theme: Theme,
     message: Option<&Message>,
+    converting: bool,
     interactive: bool,
     hits: &mut Vec<(Rect, Hit)>,
 ) {
@@ -332,6 +344,11 @@ fn draw_footer(
         Span::styled(" 选中  ", Style::new().fg(theme.overlay)),
         Span::styled("Tab", Style::new().fg(theme.accent)),
         Span::styled(" 切窗 ", Style::new().fg(theme.overlay)),
+        // 转音频的时候在这儿挂着一个小音符喵~
+        Span::styled(
+            if converting { "  \u{f001} 转换中 " } else { "" },
+            Style::new().fg(theme.accent2),
+        ),
     ]);
     let prefix_width = prefix.width() as u16;
     if prefix_width + 4 < area.width {

@@ -3,7 +3,6 @@ use crate::fsx::{self, Entry, SortMode};
 use crate::theme::{self, Theme};
 use ratatui::layout::Rect;
 use std::collections::BTreeSet;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -154,6 +153,9 @@ pub struct Pane {
     pub offset: usize,
     pub archive: Option<ArchiveView>,
     pub git: Option<fsx::GitStatus>,
+    /// 上回算出来的 git 小标记，异步结果回来才更新喵~
+    pub git_marks: fsx::GitMarks,
+    pub git_root: Option<PathBuf>,
 }
 
 impl Pane {
@@ -167,6 +169,8 @@ impl Pane {
             offset: 0,
             archive: None,
             git: None,
+            git_marks: fsx::GitMarks::default(),
+            git_root: None,
         }
     }
 
@@ -209,22 +213,31 @@ impl Pane {
             .and_then(|path| self.entries.iter().position(|e| e.path == path))
             .unwrap_or(0);
         self.set_cursor(index);
-        let git = if self.archive.is_none() { fsx::git_status(&self.path) } else { None };
-        for entry in &mut self.entries {
-            entry.git = git.as_ref().and_then(|status| {
-                status
-                    .files
-                    .iter()
-                    .find(|file| file.abs == entry.path)
-                    .map(|file| file.code.clone())
-                    .or_else(|| {
-                        entry.is_dir.then(|| {
-                            status.files.iter().any(|file| file.abs.starts_with(&entry.path)).then(|| "•".to_string())
-                        })?
-                    })
-            });
+        // git 状态改成后台去问，进来先秒开，标记一会儿自己补上喵~
+        let root = if self.archive.is_none() { fsx::git_root(&self.path) } else { None };
+        if root != self.git_root {
+            self.git_root = root;
+            self.git = None;
+            self.git_marks = fsx::GitMarks::default();
         }
-        self.git = git;
+        self.apply_git_marks();
+    }
+
+    pub fn apply_git_marks(&mut self) {
+        let marks = &self.git_marks;
+        for entry in &mut self.entries {
+            entry.git = marks.code_for(entry);
+        }
+    }
+
+    pub fn set_git(&mut self, root: Option<PathBuf>, status: Option<fsx::GitStatus>) {
+        self.git_root = root;
+        self.git_marks = match (&status, &self.git_root) {
+            (Some(status), Some(root)) => fsx::GitMarks::build(root, status),
+            _ => fsx::GitMarks::default(),
+        };
+        self.git = status;
+        self.apply_git_marks();
     }
 
     pub fn set_cursor(&mut self, index: usize) {
@@ -274,6 +287,7 @@ pub enum MenuAction {
     ExtractHere,
     ExtractOther,
     Compress,
+    Convert,
     Parent,
     Bookmarks,
     BookmarkAdd,
@@ -298,6 +312,7 @@ impl MenuAction {
             Self::ExtractHere => "解压到当前",
             Self::ExtractOther => "解压到对面",
             Self::Compress => "压缩…",
+            Self::Convert => "转音频格式…",
             Self::Parent => "上级目录",
             Self::Bookmarks => "书签",
             Self::BookmarkAdd => "收藏当前目录",
@@ -323,6 +338,7 @@ impl MenuAction {
             Self::ExtractHere => "e",
             Self::ExtractOther => "E",
             Self::Compress => "z",
+            Self::Convert => "A",
             Self::Parent => "h",
             Self::Bookmarks => "b",
             Self::BookmarkAdd => "B",
@@ -348,6 +364,7 @@ impl MenuAction {
             Self::ExtractHere => "\u{f1c6}",
             Self::ExtractOther => "\u{f410}",
             Self::Compress => "\u{f410}",
+            Self::Convert => "\u{f001}",
             Self::Parent => "\u{f062}",
             Self::Bookmarks => "\u{f02e}",
             Self::BookmarkAdd => "\u{f02e}",
@@ -493,10 +510,20 @@ pub struct CompressModal {
     pub error: Option<String>,
 }
 
+// 音频转换小窗口喵~ 选格式、看输出，Enter 开工
+pub struct ConvertModal {
+    pub sources: Vec<PathBuf>,
+    pub base: PathBuf,
+    pub format: usize,
+    pub error: Option<String>,
+}
+
 pub struct MultiInfoModal {
     pub paths: Vec<PathBuf>,
     pub scroll: u16,
     pub summary: fsx::Summary,
+    /// 统计还在后台跑的时候先挂个牌子喵~
+    pub pending: bool,
 }
 
 pub struct BookmarksModal {
@@ -534,6 +561,7 @@ pub enum Modal {
     Input(Input),
     Info(InfoModal),
     Compress(CompressModal),
+    Convert(ConvertModal),
     Search(SearchModal),
     MultiInfo(MultiInfoModal),
     Bookmarks(BookmarksModal),
@@ -555,6 +583,17 @@ pub struct App {
     pub editor: Option<PathBuf>,
     pub viewer: Option<PathBuf>,
     pub bookmark_category: String,
+    /// git 状态在后台排队问，主线程只管收答案喵~
+    git_tx: std::sync::mpsc::Sender<(usize, u64, PathBuf)>,
+    git_rx: std::sync::mpsc::Receiver<(usize, u64, PathBuf, Option<fsx::GitStatus>)>,
+    git_seq: [u64; 2],
+    /// 正在跑 ffmpeg 的小任务
+    pub pending_convert: Option<std::sync::mpsc::Receiver<crate::media::ConvertReport>>,
+    pub converting: bool,
+    /// 攒着等空闲才写的配置喵~
+    pending_config: Option<(PathBuf, String)>,
+    /// 多选详情在后台慢慢数喵~
+    pub pending_summary: Option<std::sync::mpsc::Receiver<fsx::Summary>>,
 }
 
 pub const SETTINGS_CATEGORIES: usize = 4;
@@ -590,7 +629,28 @@ impl App {
             }
             pane.reload(&settings);
         }
-        Self {
+        // 一条小通道：主线程把目录丢进去，后台小助手慢慢问 git 喵~
+        let (git_tx, request_rx) = std::sync::mpsc::channel::<(usize, u64, PathBuf)>();
+        let (result_tx, git_rx) =
+            std::sync::mpsc::channel::<(usize, u64, PathBuf, Option<fsx::GitStatus>)>();
+        std::thread::spawn(move || {
+            // 抖一抖再跑：连着翻目录的时候只问最新那一层喵~
+            while let Ok(mut request) = request_rx.recv() {
+                while let Ok(next) = request_rx.try_recv() {
+                    request = next;
+                }
+                std::thread::sleep(Duration::from_millis(90));
+                while let Ok(next) = request_rx.try_recv() {
+                    request = next;
+                }
+                let (index, seq, dir) = request;
+                let status = fsx::git_status(&dir);
+                if result_tx.send((index, seq, dir, status)).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut app = Self {
             panes,
             active: 0,
             modal: Modal::None,
@@ -604,7 +664,48 @@ impl App {
             editor: None,
             viewer: None,
             bookmark_category: DEFAULT_BOOKMARK_CATEGORY.into(),
+            git_tx,
+            git_rx,
+            git_seq: [0; 2],
+            pending_convert: None,
+            converting: false,
+            pending_config: None,
+            pending_summary: None,
+        };
+        app.request_git();
+        app
+    }
+
+    // 只给仓库里的窗格排队，省得在普通目录瞎跑 git 喵~
+    pub fn request_git(&mut self) {
+        for index in 0..2 {
+            let pane = &self.panes[index];
+            if pane.archive.is_some() || pane.git_root.is_none() {
+                continue;
+            }
+            let dir = pane.path.clone();
+            self.git_seq[index] += 1;
+            let seq = self.git_seq[index];
+            let _ = self.git_tx.send((index, seq, dir));
         }
+    }
+
+    // 收到后台小助手的答案就贴到窗格上，顺便说一声“变了”喵
+    pub fn poll_git(&mut self) -> bool {
+        let mut changed = false;
+        loop {
+            match self.git_rx.try_recv() {
+                Ok((index, seq, dir, status)) => {
+                    if seq == self.git_seq[index] && dir == self.panes[index].path {
+                        let root = fsx::git_root(&dir);
+                        self.panes[index].set_git(root, status);
+                        changed = true;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        changed
     }
 
     pub fn theme(&self) -> Theme {
@@ -628,11 +729,13 @@ impl App {
         for pane in &mut self.panes {
             pane.reload(&settings);
         }
+        self.request_git();
     }
 
     pub fn refresh(&mut self, index: usize) {
         let settings = self.settings.clone();
         self.panes[index].reload(&settings);
+        self.request_git();
     }
 
     pub fn targets(&self) -> Vec<PathBuf> {
@@ -671,10 +774,8 @@ impl App {
     }
 
     pub fn save_config(&mut self) {
-        let Some(path) = &self.config_path else { return };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
+        // 配置先攒着，界面空下来才落盘，按 Esc 就不用等磁盘喵~
+        let Some(path) = self.config_path.clone() else { return };
         let s = &self.settings;
         let mut text = format!(
             "# 67 · 配置文件\n\n[appearance]\ntheme = {}\nshow_meta = {}\ngraphics = \"{}\"\n\n[browse]\nshow_hidden = {}\ndirs_first = {}\nsort = \"{}\"\n\n[actions]\nconfirm_delete = {}\n",
@@ -715,9 +816,16 @@ impl App {
                 ));
             }
         }
-        if let Ok(mut file) = std::fs::File::create(path) {
-            let _ = file.write_all(text.as_bytes());
+        self.pending_config = Some((path, text));
+    }
+
+    // 真到了要落盘的时候才写，界面早就不卡了喵~
+    pub fn flush_config(&mut self) {
+        let Some((path, text)) = self.pending_config.take() else { return };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
         }
+        let _ = std::fs::write(&path, text.as_bytes());
     }
 }
 

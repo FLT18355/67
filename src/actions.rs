@@ -1,6 +1,7 @@
 // 菜单、编辑器、搬运和删除的核心爪子喵~
 use crate::archive;
 use crate::fsx;
+use crate::media;
 use crate::state::*;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -25,6 +26,9 @@ impl App {
         let has_archive = targets.iter().any(|path| archive::is_archive(path));
         let in_archive = pane.archive.is_some();
         let has = count > 0;
+        // 有小音符可以搬来搬去的时候才点亮这一项喵~
+        let has_audio = targets.iter().any(|path| !path.is_dir() && media::is_audio(path))
+            && media::ffmpeg_available();
         let entries = vec![
             MenuEntry { action: MenuAction::Open, enabled: single_is_file },
             MenuEntry { action: MenuAction::View, enabled: single_image },
@@ -36,6 +40,7 @@ impl App {
             MenuEntry { action: MenuAction::ExtractOther, enabled: has_archive },
             MenuEntry { action: MenuAction::Rename, enabled: single },
             MenuEntry { action: MenuAction::Compress, enabled: has },
+            MenuEntry { action: MenuAction::Convert, enabled: has_audio && !in_archive },
             MenuEntry { action: MenuAction::Copy, enabled: has },
             MenuEntry { action: MenuAction::Parent, enabled: true },
             MenuEntry { action: MenuAction::Bookmarks, enabled: true },
@@ -130,6 +135,7 @@ impl App {
             MenuAction::ExtractHere => self.extract_selected(false),
             MenuAction::ExtractOther => self.extract_selected(true),
             MenuAction::Compress => self.open_compress(),
+            MenuAction::Convert => self.open_convert(),
             MenuAction::Parent => self.go_parent(),
             MenuAction::Bookmarks => self.open_bookmarks(),
             MenuAction::BookmarkAdd => self.bookmark_add(),
@@ -410,8 +416,19 @@ impl App {
         let pane = &self.panes[self.active];
         if pane.selected.len() > 1 {
             let paths = pane.selected_paths();
-            let summary = fsx::summarize(&paths);
-            self.modal = Modal::MultiInfo(MultiInfoModal { paths, scroll: 0, summary });
+            // 递归统计丢给后台，先让窗口弹出来喵~
+            let (tx, rx) = std::sync::mpsc::channel();
+            let task = paths.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(fsx::summarize(&task));
+            });
+            self.pending_summary = Some(rx);
+            self.modal = Modal::MultiInfo(MultiInfoModal {
+                paths,
+                scroll: 0,
+                summary: fsx::Summary { files: 0, dirs: 0, links: 0, bytes: 0, missing: 0 },
+                pending: true,
+            });
             return;
         }
         let Some(path) = self.single_target() else {
@@ -801,6 +818,109 @@ impl App {
             self.set_ok(msg);
         } else {
             self.set_err(format!("{msg}，{failed} 个失败：{last}"));
+        }
+    }
+
+    // 打开音频转换小窗口喵~
+    pub fn open_convert(&mut self) {
+        if !media::ffmpeg_available() {
+            self.set_err("系统里还没装 ffmpeg 喵，装好再来转吧~");
+            return;
+        }
+        let sources = self.targets();
+        let audios: Vec<PathBuf> = sources
+            .iter()
+            .filter(|path| !path.is_dir() && media::is_audio(path))
+            .cloned()
+            .collect();
+        if audios.is_empty() {
+            self.set_err("选中的东西里没有音乐文件喵");
+            return;
+        }
+        self.modal = Modal::Convert(ConvertModal {
+            sources: audios,
+            base: self.panes[self.active].path.clone(),
+            format: 0,
+            error: None,
+        });
+    }
+
+    pub fn convert_cycle(&mut self, delta: isize) {
+        if let Modal::Convert(dialog) = &mut self.modal {
+            let total = media::AudioFormat::ALL.len() as isize;
+            let next = (dialog.format as isize + delta).rem_euclid(total) as usize;
+            dialog.format = next;
+            dialog.error = None;
+        }
+    }
+
+    pub fn apply_convert(&mut self) {
+        let modal = std::mem::replace(&mut self.modal, Modal::None);
+        let Modal::Convert(dialog) = modal else { return };
+        let Some(format) = media::AudioFormat::ALL.get(dialog.format).copied() else {
+            self.set_err("这个格式不认识喵");
+            return;
+        };
+        let rx = media::spawn_convert(dialog.sources, dialog.base, format);
+        self.pending_convert = Some(rx);
+        self.converting = true;
+        self.set_ok(format!("正在转成 {} 喵… 转好了会告诉主人~", format.label()));
+    }
+
+    // 后台数完了就填进多选详情喵~
+    pub fn poll_summary(&mut self) -> bool {
+        let Some(rx) = &self.pending_summary else { return false };
+        match rx.try_recv() {
+            Ok(summary) => {
+                self.pending_summary = None;
+                if let Modal::MultiInfo(modal) = &mut self.modal {
+                    modal.summary = summary;
+                    modal.pending = false;
+                }
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.pending_summary = None;
+                if let Modal::MultiInfo(modal) = &mut self.modal {
+                    modal.pending = false;
+                }
+                true
+            }
+        }
+    }
+    // 转换在后台跑，转完了自己来汇报喵
+    pub fn poll_convert(&mut self) -> bool {
+        let Some(rx) = &self.pending_convert else { return false };
+        match rx.try_recv() {
+            Ok(report) => {
+                self.pending_convert = None;
+                self.converting = false;
+                if report.failed.is_empty() {
+                    self.set_ok(format!(
+                        "喵~ 转好了 {} 个 {}，就在 {}",
+                        report.ok,
+                        report.format.label(),
+                        fsx::clean(&report.out.to_string_lossy())
+                    ));
+                } else {
+                    self.set_err(format!(
+                        "{} 个转好了，{} 个失败：{}",
+                        report.ok,
+                        report.failed.len(),
+                        report.failed.join("；")
+                    ));
+                }
+                self.reload_all();
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.pending_convert = None;
+                self.converting = false;
+                self.set_err("转换小助手跑丢了喵");
+                true
+            }
         }
     }
 }
