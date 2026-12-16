@@ -84,6 +84,8 @@ cargo install --path .
 
 只传入一个目录时，右窗格会自动选择一个默认目录。
 
+压缩 / 解压、音频转换、看图、Git 状态等功能会调用系统里的外部工具，完整清单和安装命令见 [`doc/dependencies.md`](doc/dependencies.md)。
+
 ## 快捷键
 
 | 按键 | 功能 |

@@ -389,6 +389,8 @@ pub struct Menu {
 
 impl Menu {
     pub const COLUMNS: usize = 2;
+    // 一次最多显示五行两列，也就是十个小按钮喵~
+    pub const VISIBLE_ROWS: usize = 5;
 
     pub fn rows(&self) -> usize {
         self.entries.len().div_ceil(Self::COLUMNS)

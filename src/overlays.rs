@@ -60,8 +60,13 @@ fn draw_menu(
     hits: &mut Vec<(Rect, Hit)>,
 ) {
     let rows = menu.rows();
+    let shown_rows = rows.min(Menu::VISIBLE_ROWS);
     let width = 88u16.min(area.width.saturating_sub(4)).max(40);
-    let height = (rows as u16 + 8).min(area.height.saturating_sub(2)).max(9);
+    // 菜单高度只围着看得见的五行算，再多也不怕超屏啦喵~
+    let height = (shown_rows as u16 + 7)
+        .min(area.height.saturating_sub(2))
+        .max(9)
+        .min(area.height);
     let rect = centered(area, width, height);
     shadow(f, rect, area, theme);
     f.render_widget(Clear, rect);
@@ -78,7 +83,7 @@ fn draw_menu(
     let block = dialog_block(&title, theme, theme.accent).title_bottom(foot);
     let inner = block.inner(rect);
     f.render_widget(block, rect);
-    if inner.width < 40 || inner.height < 10 || rows == 0 {
+    if inner.width < 40 || inner.height < 6 || rows == 0 {
         return;
     }
 
@@ -102,9 +107,20 @@ fn draw_menu(
 
     let panel_y = hero.bottom();
     let panel_height = inner.height.saturating_sub(3);
-    if panel_height < 4 {
+    if panel_height < 3 {
         return;
     }
+    // 面板里真正能放菜单项的行数，最多五行（十项）喵~
+    let panel_inner = panel_height.saturating_sub(2) as usize;
+    let visible_rows = panel_inner.min(Menu::VISIBLE_ROWS).min(rows);
+    if visible_rows == 0 {
+        return;
+    }
+    // 跟着光标滚动，让它一直落在看得见的范围里喵~
+    let cursor_row = menu.row();
+    let offset = cursor_row
+        .saturating_sub(visible_rows.saturating_sub(1))
+        .min(rows.saturating_sub(visible_rows));
     let gap = 1u16;
     let half = inner.width.saturating_sub(gap) / 2;
     let panels = [
@@ -113,7 +129,18 @@ fn draw_menu(
     ];
     for (panel, col, label, icon) in panels {
         let border = if menu.column() == col { theme.surface2 } else { theme.surface1 };
-        let block = Block::bordered()
+        // 上面或者下面还有藏起来的小按钮，就在面板底边提醒一下喵~
+        let col_total = menu.entries.iter().enumerate().filter(|(i, _)| i % Menu::COLUMNS == col).count();
+        let above = offset.min(col_total);
+        let below = col_total.saturating_sub(offset + visible_rows);
+        let mut hints = Vec::new();
+        if above > 0 {
+            hints.push(Span::styled(format!(" ↑ {above} 项 "), Style::new().fg(theme.accent2)));
+        }
+        if below > 0 {
+            hints.push(Span::styled(format!(" ↓ {below} 项 "), Style::new().fg(theme.accent)));
+        }
+        let mut block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(border))
             .style(Style::new().bg(theme.base))
@@ -123,14 +150,18 @@ fn draw_menu(
                 Span::styled(label, Style::new().fg(theme.subtext).add_modifier(Modifier::BOLD)),
                 Span::raw(" "),
             ]));
+        if !hints.is_empty() {
+            block = block.title_bottom(Line::from(hints).alignment(Alignment::Right));
+        }
         let pinner = block.inner(panel);
         f.render_widget(block, panel);
         if pinner.width < 12 || pinner.height == 0 {
             continue;
         }
-        let visible = (pinner.height as usize).min(rows);
+        let visible = (pinner.height as usize).min(visible_rows);
         for row in 0..visible {
-            let index = row * Menu::COLUMNS + col;
+            let data_row = offset + row;
+            let index = data_row * Menu::COLUMNS + col;
             if index >= menu.entries.len() {
                 break;
             }
