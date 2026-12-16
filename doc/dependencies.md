@@ -69,29 +69,4 @@
 | `xdg-open` | 按 `x` 使用系统默认程序打开选中项 |
 | `tar`、`unzip` 等 | 直接进入压缩包浏览时也会用到对应的解压工具 |
 
-## 按平台安装
-
-Arch Linux（包括 Termux Proot 里的 Arch）：
-
-```bash
-sudo pacman -S --needed \
-  rust base-devel tar gzip bzip2 xz zstd unzip zip 7zip unrar \
-  ffmpeg chafa kitty git xdg-utils neovim
-```
-
-Debian / Ubuntu：
-
-```bash
-sudo apt install -y \
-  rustc cargo build-essential tar gzip bzip2 xz-utils zstd unzip zip \
-  p7zip-full unrar-free ffmpeg chafa kitty git xdg-utils neovim
-```
-
-Termux 原生环境（Proot 之外）：
-
-```bash
-pkg install -y rust binutils tar gzip bzip2 xz-utils zstd unzip zip \
-  p7zip ffmpeg chafa git neovim
-```
-
 > Kitty 图形协议看图只有在支持 Kitty 图形协议的终端里才能真正显示图像，普通终端里请使用 Chafa 字符模式或 `kitten icat` 支持的环境喵~
