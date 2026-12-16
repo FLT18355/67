@@ -229,6 +229,29 @@ impl App {
                     }
                 }
             }
+            InputKind::TransferRename { conflict, src } => {
+                let value = input.value().trim().to_string();
+                if !valid_name(&value) {
+                    self.set_err("这个名字不可以喵，换一个吧~");
+                    self.modal = Modal::Input(input);
+                    return;
+                }
+                let old_name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let target = conflict.dest.join(&value);
+                // 改成跟原来一样的话，对面还是被占着呀喵~
+                if value == old_name && crate::fsx::lexists(&target) {
+                    self.set_err("这个名字还是被占着喵，换一个吧~");
+                    self.modal = Modal::Input(input);
+                    return;
+                }
+                if crate::fsx::lexists(&target) {
+                    self.set_err(format!("目标里已经有「{value}」啦，换个名字喵~"));
+                    self.modal = Modal::Input(input);
+                    return;
+                }
+                let conflict = conflict.clone();
+                self.apply_transfer_renamed(conflict.op, &conflict.sources, &conflict.dest, &value);
+            }
         }
     }
 

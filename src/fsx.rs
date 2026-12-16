@@ -532,19 +532,74 @@ pub fn remove_path(path: &Path) -> io::Result<()> {
     }
 }
 
+/// 只认真正的文件夹，符号链接指向的文件夹不算喵~
+pub fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// 两个路径是不是同一个东西（连硬链接也认得出来）喵~
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+            return ma.dev() == mb.dev() && ma.ino() == mb.ino();
+        }
+    }
+    false
+}
+
+/// 一边是文件夹、另一边不是的时候不能硬盖，要留两份喵~
+pub fn type_mismatch(a: &Path, b: &Path) -> bool {
+    if fs::symlink_metadata(a).is_err() || fs::symlink_metadata(b).is_err() {
+        return false;
+    }
+    is_real_dir(a) != is_real_dir(b)
+}
+
+/// 把「名字 (数字).后缀」拆成 (名字, 后缀, 下一个数字) 喵~ 隐藏文件整个当名字
+fn split_numbered(name: &str, is_dir: bool) -> (String, String, u32) {
+    const TAR_EXTS: [&str; 5] = [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz4"];
+    let (base, ext) = if name.starts_with('.') || is_dir {
+        // 隐藏文件和文件夹整个名字都算主体，别把「v1.2」拆成「v1 (1).2」喵~
+        (name.to_string(), String::new())
+    } else if let Some(tar_ext) = TAR_EXTS.iter().find(|ext| name.ends_with(**ext)) {
+        (name[..name.len() - tar_ext.len()].to_string(), tar_ext.to_string())
+    } else {
+        match name.rfind('.') {
+            Some(pos) if pos > 0 => (name[..pos].to_string(), name[pos..].to_string()),
+            _ => (name.to_string(), String::new()),
+        }
+    };
+    // 已经叫「报告 (2)」的话，下次就从「报告 (3)」接着数喵~
+    if let Some(open) = base.rfind(" (") {
+        if base.ends_with(')') {
+            let digits = &base[open + 2..base.len() - 1];
+            if !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit()) {
+                if let Ok(n) = digits.parse::<u32>() {
+                    return (base[..open].to_string(), ext, n.saturating_add(1));
+                }
+            }
+        }
+    }
+    (base, ext, 1)
+}
+
 pub fn unique_path(dest: &Path) -> PathBuf {
     if !lexists(dest) {
         return dest.to_path_buf();
     }
     let parent = dest.parent().unwrap_or(Path::new(""));
-    let stem = dest.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-    let ext = dest.extension().map(|e| e.to_string_lossy().into_owned());
-    for i in 2..10_000 {
-        let name = match &ext {
-            Some(ext) => format!("{stem} ({i}).{ext}"),
-            None => format!("{stem} ({i})"),
-        };
-        let candidate = parent.join(name);
+    let some_name = dest
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let (base, ext, start) = split_numbered(&some_name, is_real_dir(dest));
+    for i in start.max(1)..10_000 {
+        let candidate = parent.join(format!("{base} ({i}){ext}"));
         if !lexists(&candidate) {
             return candidate;
         }
@@ -553,46 +608,89 @@ pub fn unique_path(dest: &Path) -> PathBuf {
 }
 
 pub fn copy_path(src: &Path, dst: &Path, overwrite: bool) -> io::Result<()> {
+    // 自己复制自己会把源删掉喵！直接当已经复制好啦~
+    if same_file(src, dst) {
+        return Ok(());
+    }
     let meta = fs::symlink_metadata(src)?;
+    let src_is_dir = meta.is_dir() && !meta.file_type().is_symlink();
+    let dst_meta = fs::symlink_metadata(dst).ok();
+    let dst_is_dir = dst_meta.as_ref().is_some_and(|m| m.is_dir() && !m.file_type().is_symlink());
+
     if meta.file_type().is_symlink() {
-        if lexists(dst) {
+        if dst_meta.is_some() {
             if !overwrite {
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, "目标已存在"));
+            }
+            if dst_is_dir {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "不能拿符号链接覆盖文件夹喵"));
             }
             remove_path(dst)?;
         }
         let target = fs::read_link(src)?;
         #[cfg(unix)]
-        std::os::unix::fs::symlink(target, dst)?;
+        {
+            std::os::unix::fs::symlink(target, dst)?;
+            return Ok(());
+        }
         #[cfg(not(unix))]
-        return Err(io::Error::new(io::ErrorKind::Unsupported, "此平台暂不支持复制符号链接"));
-        return Ok(());
+        {
+            let _ = target;
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "此平台暂不支持复制符号链接"));
+        }
     }
-    if meta.is_dir() {
+    if src_is_dir {
         if dst.starts_with(src) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "不能把文件夹搬进它自己"));
         }
-        if lexists(dst) {
+        if dst_meta.is_some() {
             if !overwrite {
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, "目标已存在"));
             }
-            remove_path(dst)?;
+            if !dst_is_dir {
+                remove_path(dst)?;
+            }
         }
+        // 文件夹覆盖文件夹时合并在里面，不把对面独有的小东西弄丢喵~
         fs::create_dir_all(dst)?;
         for item in fs::read_dir(src)? {
             let item = item?;
-            copy_path(&item.path(), &dst.join(item.file_name()), true)?;
+            let child_src = item.path();
+            let mut child_dst = dst.join(item.file_name());
+            let child_src_dir = item.file_type().is_ok_and(|kind| kind.is_dir() && !kind.is_symlink());
+            if overwrite && lexists(&child_dst) {
+                let child_dst_dir = is_real_dir(&child_dst);
+                if child_src_dir != child_dst_dir {
+                    // 子项一个是文件一个是文件夹的话，也改成加编号留两份喵~
+                    child_dst = unique_path(&child_dst);
+                }
+            }
+            copy_path(&child_src, &child_dst, overwrite)?;
         }
         return Ok(());
     }
-    if lexists(dst) {
+    if let Some(existing) = &dst_meta {
         if !overwrite {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "目标已存在"));
         }
-        remove_path(dst)?;
+        if dst_is_dir {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "不能拿文件覆盖文件夹喵"));
+        }
+        if existing.file_type().is_symlink() {
+            // 符号链接先摘掉，免得写到它指着的另一头去喵~
+            remove_path(dst)?;
+        }
     }
-    fs::copy(src, dst)?;
-    Ok(())
+    match fs::copy(src, dst) {
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied && dst_meta.is_some() => {
+            // 只读的旧文件盖不动，就先请走再放新的喵~
+            remove_path(dst)?;
+            fs::copy(src, dst)?;
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub struct Info {
@@ -844,17 +942,35 @@ pub fn search(base: &Path, show_hidden: bool, query: &str, limit: usize) -> (Vec
 }
 
 pub fn move_path(src: &Path, dst: &Path, overwrite: bool) -> io::Result<()> {
-    if lexists(dst) {
+    // 自己搬到自己身上会把东西弄丢，直接当作搬好了喵~
+    if same_file(src, dst) {
+        return Ok(());
+    }
+    let src_meta = fs::symlink_metadata(src)?;
+    let src_is_dir = src_meta.is_dir() && !src_meta.file_type().is_symlink();
+    if src_is_dir && dst.starts_with(src) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "不能把文件夹搬进它自己"));
+    }
+    let dst_meta = fs::symlink_metadata(dst).ok();
+    if let Some(meta) = &dst_meta {
         if !overwrite {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "目标已存在"));
         }
-        remove_path(dst)?;
+        let dst_is_dir = meta.is_dir() && !meta.file_type().is_symlink();
+        if src_is_dir != dst_is_dir {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "同名项类型不一样，不能硬盖喵"));
+        }
+        if src_is_dir {
+            // 文件夹碰文件夹：合并过去，不删对面独有的东西喵~
+            copy_path(src, dst, true)?;
+            return remove_path(src);
+        }
     }
     match fs::rename(src, dst) {
         Ok(()) => Ok(()),
         Err(err) if matches!(err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound) => Err(err),
         Err(_) => {
-            // 跨文件系统的时候就先抱起来再放下喵~
+            // 跨文件系统的时候就先抱起来再放下喵~ 复制成功才敢删原来的
             copy_path(src, dst, true)?;
             remove_path(src)
         }

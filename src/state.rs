@@ -409,6 +409,7 @@ pub enum TransferOp {
     Move,
 }
 
+#[derive(Clone)]
 pub struct Conflict {
     pub op: TransferOp,
     pub sources: Vec<PathBuf>,
@@ -416,10 +417,11 @@ pub struct Conflict {
     pub cursor: usize,
 }
 
-pub const CONFLICT_CHOICES: [(&str, &str); 4] = [
+pub const CONFLICT_CHOICES: [(&str, &str); 5] = [
     ("跳过冲突项", "s"),
-    ("覆盖旧文件", "o"),
-    ("两边都留下", "k"),
+    ("覆盖旧文件（文件夹会合并）", "o"),
+    ("两边都留下（自动加 (1)）", "k"),
+    ("改名后再放", "n"),
     ("取消这次操作", "esc"),
 ];
 
@@ -431,6 +433,7 @@ pub struct Confirm {
 pub enum InputKind {
     Create { dir: bool },
     Rename(PathBuf),
+    TransferRename { conflict: Conflict, src: PathBuf },
     BookmarkCategory { index: usize },
 }
 
@@ -446,6 +449,7 @@ impl Input {
         let label = match &kind {
             InputKind::Create { .. } => "名称（逗号分隔可以一次建多个）".into(),
             InputKind::Rename(_) => "重命名".into(),
+            InputKind::TransferRename { .. } => "新名字（改好后会接着放过去喵）".into(),
             InputKind::BookmarkCategory { .. } => "书签分类（留空就是默认）".into(),
         };
         let chars: Vec<char> = prefill.chars().collect();

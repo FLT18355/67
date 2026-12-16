@@ -744,13 +744,25 @@ impl App {
         let dest = self.panes[self.other()].path.clone();
         let here = &self.panes[self.active].path;
         if same_dir(here, &dest) {
-            self.set_err("两个窗格在同一个目录，先让一边换个地方吧喵");
+            if op == TransferOp::Copy {
+                // 同一个目录里复制，就乖乖生成带 (1) 的副本，不打扰原文件喵~
+                self.apply_transfer(TransferOp::Copy, &sources, &dest, 2, None);
+                return;
+            }
+            self.set_err("两个窗格在同一个目录，想搬家先让一边换个地方吧喵~");
             return;
         }
+        let dest_canon = dest.canonicalize().ok();
         for src in &sources {
-            if src.is_dir() && (dest.starts_with(src) || dest.canonicalize().ok().is_some_and(|d| src.canonicalize().ok().is_some_and(|s| d.starts_with(s)))) {
-                self.set_err("不能把文件夹搬进它自己里面喵");
-                return;
+            if src.is_dir() {
+                let inside = dest.starts_with(src)
+                    || dest_canon
+                        .as_ref()
+                        .is_some_and(|d| src.canonicalize().ok().is_some_and(|s| d.starts_with(s)));
+                if inside {
+                    self.set_err("不能把文件夹搬进它自己里面喵");
+                    return;
+                }
             }
         }
         let conflicts = sources
@@ -760,37 +772,75 @@ impl App {
         if conflicts > 0 {
             self.modal = Modal::Conflict(Conflict { op, sources, dest, cursor: 0 });
         } else {
-            self.apply_transfer(op, &sources, &dest, 0);
+            self.apply_transfer(op, &sources, &dest, 0, None);
         }
     }
 
     pub fn conflict_apply(&mut self, choice: usize) {
         let modal = std::mem::replace(&mut self.modal, Modal::None);
-        if let Modal::Conflict(conflict) = modal {
-            if choice >= 3 {
-                self.set_ok("好哒，这次先不动喵~");
-                return;
+        let Modal::Conflict(conflict) = modal else { return };
+        match choice {
+            0 | 1 | 2 => self.apply_transfer(conflict.op, &conflict.sources, &conflict.dest, choice, None),
+            3 => {
+                // 先挑第一个撞名的，改好它的新名字再接着搬喵~
+                let first = conflict
+                    .sources
+                    .iter()
+                    .find(|src| src.file_name().is_some_and(|name| fsx::lexists(&conflict.dest.join(name))))
+                    .cloned();
+                let Some(src) = first else {
+                    self.apply_transfer(conflict.op, &conflict.sources, &conflict.dest, 2, None);
+                    return;
+                };
+                let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.modal = Modal::Input(Input::new(InputKind::TransferRename { conflict, src }, &name));
             }
-            self.apply_transfer(conflict.op, &conflict.sources, &conflict.dest, choice);
+            _ => self.set_ok("好哒，这次先不动喵~"),
         }
     }
 
-    fn apply_transfer(&mut self, op: TransferOp, sources: &[PathBuf], dest: &Path, choice: usize) {
+    // 用户亲手改了第一个冲突项的名字，剩下撞名的就自动加编号喵~
+    pub(crate) fn apply_transfer_renamed(&mut self, op: TransferOp, sources: &[PathBuf], dest: &Path, new_name: &str) {
+        self.apply_transfer(op, sources, dest, 3, Some(new_name.to_string()));
+    }
+
+    fn apply_transfer(&mut self, op: TransferOp, sources: &[PathBuf], dest: &Path, choice: usize, first_rename: Option<String>) {
         let mut done = 0;
         let mut skipped = 0;
         let mut failed = 0;
+        let mut renamed = 0;
         let mut last = String::new();
+        let mut pending_name = first_rename;
         for src in sources {
             let Some(name) = src.file_name() else { continue };
             let mut target = dest.join(name);
             if fsx::lexists(&target) {
-                match choice {
-                    0 => {
-                        skipped += 1;
-                        continue;
+                if let Some(new_name) = pending_name.take() {
+                    // 第一个撞名项用主人起的新名字，要是又被占了就再补个编号喵~
+                    target = dest.join(&new_name);
+                    if fsx::lexists(&target) {
+                        target = fsx::unique_path(&target);
                     }
-                    2 => target = fsx::unique_path(&target),
-                    _ => {}
+                    renamed += 1;
+                } else {
+                    match choice {
+                        0 => {
+                            skipped += 1;
+                            continue;
+                        }
+                        1 => {
+                            // 覆盖时如果一边是文件夹一边不是，就温柔地留两份啦~
+                            if fsx::type_mismatch(src, &target) {
+                                target = fsx::unique_path(&target);
+                                renamed += 1;
+                            }
+                        }
+                        // 2 和 3（剩下没亲手改名的）都自动加 (1) 留两边喵~
+                        _ => {
+                            target = fsx::unique_path(&target);
+                            renamed += 1;
+                        }
+                    }
                 }
             }
             let result = match op {
@@ -811,6 +861,9 @@ impl App {
         }
         let verb = if op == TransferOp::Move { "搬走" } else { "复制" };
         let mut msg = format!("喵~ {verb}了 {done} 个");
+        if renamed > 0 {
+            msg.push_str(&format!("，{renamed} 个换了新名字"));
+        }
         if skipped > 0 {
             msg.push_str(&format!("，跳过 {skipped} 个同名的"));
         }

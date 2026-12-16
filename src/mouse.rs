@@ -70,7 +70,8 @@ impl App {
             Modal::Menu(_) => self.menu_vertical(delta.signum() as isize),
             Modal::Settings(_) => self.settings_move(delta.signum() as isize),
             Modal::Conflict(c) => {
-                c.cursor = ((c.cursor as isize + delta.signum() as isize + 4) % 4) as usize;
+                let total = CONFLICT_CHOICES.len() as isize;
+                c.cursor = ((c.cursor as isize + delta.signum() as isize + total) % total) as usize;
             }
             Modal::Help { scroll } => {
                 *scroll = scroll.saturating_add_signed(delta.clamp(-1, 1) as i16);

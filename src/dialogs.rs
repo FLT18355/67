@@ -94,7 +94,7 @@ pub fn draw_conflict(
     theme: Theme,
     hits: &mut Vec<(Rect, Hit)>,
 ) {
-    let rect = centered(area, 62, 12);
+    let rect = centered(area, 64, 14);
     shadow(f, rect, area, theme);
     f.render_widget(Clear, rect);
     let block = dialog_block("同名冲突", theme, theme.red);
@@ -111,9 +111,13 @@ pub fn draw_conflict(
         .map(|src| src.file_name().unwrap_or_default().to_string_lossy().into_owned())
         .collect();
     let dest = pretty_path(&conflict.dest);
+    let verb = match conflict.op {
+        TransferOp::Copy => "复制",
+        TransferOp::Move => "移动",
+    };
     let mut lines = vec![
         Line::from(Span::styled(
-            "  另一边的窗格里已经有同名的小东西啦喵~",
+            format!("  {verb}时遇到 {} 个同名的小东西喵~", names.len()),
             Style::new().fg(theme.text).add_modifier(Modifier::BOLD),
         )),
         Line::from(vec![
@@ -184,6 +188,7 @@ pub fn draw_input(
     let title = match &input.kind {
         InputKind::Create { .. } => "新建项目",
         InputKind::Rename(_) => "重命名",
+        InputKind::TransferRename { .. } => "改名后再放",
         InputKind::BookmarkCategory { .. } => "书签分类",
     };
     let foot = Line::from(if create {
@@ -310,6 +315,19 @@ pub fn draw_input(
                 f.render_widget(
                     Paragraph::new(Span::styled(format!("  原来：{old}"), Style::new().fg(theme.overlay)))
                         .style(Style::new().bg(theme.base)),
+                    Rect::new(inner.x, inner.bottom() - 2, inner.width, 1),
+                );
+            }
+        }
+        InputKind::TransferRename { src, .. } => {
+            let old = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if inner.height >= 6 {
+                f.render_widget(
+                    Paragraph::new(Span::styled(
+                        format!("  撞名的：{old} · 其余同名项会自动加 (1) 喵~"),
+                        Style::new().fg(theme.overlay),
+                    ))
+                    .style(Style::new().bg(theme.base)),
                     Rect::new(inner.x, inner.bottom() - 2, inner.width, 1),
                 );
             }

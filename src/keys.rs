@@ -178,26 +178,26 @@ impl App {
             Modal::Conflict(c) => c.cursor,
             _ => return,
         };
+        let total = CONFLICT_CHOICES.len();
         match key.code {
-            KeyCode::Esc => self.conflict_apply(3),
+            KeyCode::Esc => self.conflict_apply(total - 1),
             KeyCode::Up => {
                 if let Modal::Conflict(c) = &mut self.modal {
-                    c.cursor = (c.cursor + 3) % 4;
+                    c.cursor = (c.cursor + total - 1) % total;
                 }
             }
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
                 if let Modal::Conflict(c) = &mut self.modal {
-                    c.cursor = (c.cursor + 1) % 4;
+                    c.cursor = (c.cursor + 1) % total;
                 }
             }
             KeyCode::Enter => self.conflict_apply(cursor),
-            KeyCode::Char('s') => self.conflict_apply(0),
-            KeyCode::Char('o') => self.conflict_apply(1),
-            KeyCode::Char('k') => self.conflict_apply(2),
-            KeyCode::Char('1') => self.conflict_apply(0),
-            KeyCode::Char('2') => self.conflict_apply(1),
-            KeyCode::Char('3') => self.conflict_apply(2),
-            KeyCode::Char('4') => self.conflict_apply(3),
+            KeyCode::Char('s') | KeyCode::Char('1') => self.conflict_apply(0),
+            KeyCode::Char('o') | KeyCode::Char('2') => self.conflict_apply(1),
+            KeyCode::Char('k') | KeyCode::Char('3') => self.conflict_apply(2),
+            // 先起个新名字再放过去喵~
+            KeyCode::Char('n') | KeyCode::Char('4') => self.conflict_apply(3),
+            KeyCode::Char('5') => self.conflict_apply(total - 1),
             _ => {}
         }
     }
