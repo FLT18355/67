@@ -84,6 +84,14 @@ impl App {
         self.settings_adjust(1);
     }
 
+    /// 不用钻进设置里，主界面按 s 就能把排序轮一圈喵~
+    pub fn cycle_sort(&mut self) {
+        self.settings.sort = self.settings.sort.next();
+        self.save_config();
+        self.reload_all();
+        self.set_ok(format!("排序改成 {} 啦喵~", self.settings.sort.label()));
+    }
+
     pub fn settings_adjust(&mut self, delta: isize) {
         let (category, option) = match &self.modal {
             Modal::Settings(modal) => (modal.category, modal.option),

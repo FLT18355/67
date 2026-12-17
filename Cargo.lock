@@ -636,6 +636,7 @@ name = "six-seven"
 version = "0.0.0-a3"
 dependencies = [
  "ratatui",
+ "unicode-width",
 ]
 
 [[package]]

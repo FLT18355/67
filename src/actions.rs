@@ -46,10 +46,10 @@ impl App {
             MenuEntry { action: MenuAction::Bookmarks, enabled: true },
             MenuEntry { action: MenuAction::BookmarkAdd, enabled: true },
             MenuEntry { action: MenuAction::Move, enabled: has },
-            MenuEntry { action: MenuAction::Refresh, enabled: true },
             MenuEntry { action: MenuAction::Delete, enabled: has },
             MenuEntry { action: MenuAction::Settings, enabled: true },
             MenuEntry { action: MenuAction::SelectAll, enabled: has },
+            // 一共二十个小按钮，刚好一屏不用滚喵~ 复制路径走 y 键
             MenuEntry { action: MenuAction::Quit, enabled: true },
         ];
         let cursor = entries
@@ -141,12 +141,28 @@ impl App {
             MenuAction::BookmarkAdd => self.bookmark_add(),
             MenuAction::Chmod => self.open_chmod(),
             MenuAction::SelectAll => self.select_all(),
-            MenuAction::Refresh => {
-                self.reload_all();
-                self.set_ok("两个窗格都刷新好啦喵~");
-            }
             MenuAction::Settings => self.open_settings(),
             MenuAction::Quit => self.quit = true,
+        }
+    }
+
+    /// 把路径递给剪贴板喵~ 有专门的小工具就用它，没有就让终端自己收下（OSC 52）
+    pub fn copy_path(&mut self) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            self.set_err("没选中东西，没路径可以复制喵");
+            return;
+        }
+        let text = targets
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let count = targets.len();
+        if let Some(tool) = put_clipboard(&text) {
+            self.set_ok(format!("{count} 条路径已经放好喵~（{tool}）"));
+        } else {
+            self.set_ok(format!("{count} 条路径交给终端剪贴板啦喵~（OSC 52）"));
         }
     }
 
@@ -259,6 +275,7 @@ impl App {
             offset: 0,
             truncated: false,
             recursive: false,
+            pending: false,
             error: None,
         });
     }
@@ -268,13 +285,13 @@ impl App {
             Modal::Search(search) => (search.chars.iter().collect::<String>(), search.recursive),
             _ => return,
         };
-        let show_hidden = self.settings.show_hidden;
         if query.trim().is_empty() {
             if let Modal::Search(search) = &mut self.modal {
                 search.results.clear();
                 search.truncated = false;
                 search.selected = 0;
                 search.offset = 0;
+                search.pending = false;
                 search.error = None;
             }
             return;
@@ -293,21 +310,12 @@ impl App {
                 search.error = None;
                 search.results = results;
                 search.truncated = false;
+                search.pending = false;
             }
             return;
         }
-        let base = match &self.modal {
-            Modal::Search(search) => search.base.clone(),
-            _ => return,
-        };
-        let (results, truncated) = fsx::search(&base, show_hidden, &query, 500);
-        if let Modal::Search(search) = &mut self.modal {
-            search.selected = 0;
-            search.offset = 0;
-            search.error = None;
-            search.results = results;
-            search.truncated = truncated;
-        }
+        // 递归搜索丢给后台小助手，敲字的时候界面一点都不卡喵~
+        self.queue_search();
     }
 
     pub fn toggle_search_scope(&mut self) {
@@ -976,4 +984,56 @@ impl App {
             }
         }
     }
+}
+
+/// 把文字塞进剪贴板喵~ 按优先级试试身边的小工具，全都找不到就走 OSC 52
+fn put_clipboard(text: &str) -> Option<&'static str> {
+    use std::io::Write as _;
+    const CANDIDATES: [(&str, &[&str]); 4] = [
+        ("termux-clipboard-set", &[]),
+        ("wl-copy", &[]),
+        ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["-b", "-i"]),
+    ];
+    for (tool, args) in CANDIDATES {
+        if !archive::tool_exists(tool) {
+            continue;
+        }
+        let spawned = Command::new(tool)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if let Ok(mut child) = spawned {
+            if let Some(stdin) = child.stdin.as_mut() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            child.stdin.take();
+            if child.wait().is_ok_and(|status| status.success()) {
+                return Some(tool);
+            }
+        }
+    }
+    // 没有小工具也没关系，OSC 52 让终端自己往剪贴板里放喵~
+    let encoded = base64(text.as_bytes());
+    let mut out = std::io::stdout();
+    let written = write!(out, "\x1b]52;c;{encoded}\x07").and_then(|_| out.flush());
+    written.ok().map(|_| "OSC 52")
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(triple >> 18) as usize & 63] as char);
+        out.push(TABLE[(triple >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { TABLE[(triple >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[triple as usize & 63] as char } else { '=' });
+    }
+    out
 }

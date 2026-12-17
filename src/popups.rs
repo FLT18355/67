@@ -1,7 +1,7 @@
 // 信息与压缩的悬浮卡片喵~ 详情要细，压缩要顺手
 use crate::archive::{self, CompressFormat};
 use crate::fsx;
-use crate::state::{ChmodModal, CompressModal, Hit, InfoModal, MultiInfoModal};
+use crate::state::{ChmodModal, CompressModal, DirSizes, Hit, InfoModal, MultiInfoModal};
 use crate::theme::Theme;
 use crate::ui::{centered, dialog_block, fit_path, pretty_path, shadow};
 use ratatui::Frame;
@@ -16,6 +16,7 @@ pub fn draw_info(
     area: Rect,
     theme: Theme,
     hits: &mut Vec<(Rect, Hit)>,
+    sizes: &mut DirSizes,
 ) {
     let width = 80u16.min(area.width.saturating_sub(4)).max(36);
     let height = 27u16.min(area.height.saturating_sub(2)).max(8);
@@ -68,12 +69,17 @@ pub fn draw_info(
     let mut lines = Vec::new();
     lines.push(section("基础", theme));
     lines.push(kv("类型", &info.kind, theme.text, theme));
-    let size_value = if info.is_dir {
-        format!("— · 目录项 {} 字节", info.size)
+    if info.is_dir {
+        // 文件夹要钻进去慢慢数，数好了再把重量贴上来喵~
+        let (text, color) = match sizes.size_of(&modal.path) {
+            Some(bytes) => (format!("{} · {} 字节 · 递归统计", fsx::human_size(bytes), bytes), theme.accent2),
+            None => ("统计中… 稍等一下喵".to_string(), theme.overlay),
+        };
+        lines.push(kv("大小", &text, color, theme));
     } else {
-        format!("{} · {} 字节", info.size_text, info.size)
-    };
-    lines.push(kv("大小", &size_value, theme.text, theme));
+        let size_value = format!("{} · {} 字节", info.size_text, info.size);
+        lines.push(kv("大小", &size_value, theme.text, theme));
+    }
     if let Some(target) = &info.target {
         lines.push(kv("链接目标", &target.to_string_lossy(), theme.blue, theme));
     }

@@ -7,8 +7,9 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Table, Wrap};
+use ratatui::widgets::{Block, BorderType, Paragraph};
 use std::path::{Path, PathBuf};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let theme = app.theme();
@@ -39,6 +40,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_pane(f, &mut app.panes[0], 0, app.active == 0, theme, cols[0], interactive, app.settings.show_meta, &mut app.hits);
     draw_gap(f, cols[1], theme);
     draw_pane(f, &mut app.panes[1], 1, app.active == 1, theme, cols[2], interactive, app.settings.show_meta, &mut app.hits);
+    // 光标停在文件夹上就悄悄先数一数，按 i 的时候数字已经在手里啦喵~
+    if let Some(path) = app.panes[app.active].current().filter(|entry| entry.is_dir).map(|entry| entry.path.clone()) {
+        app.dir_sizes.prefetch(&path);
+    }
     draw_footer(f, rows[2], theme, app.message.as_ref(), app.converting, interactive, &mut app.hits);
     overlays::draw_modal(f, app, area, theme);
 }
@@ -62,6 +67,7 @@ fn draw_header(f: &mut Frame, area: Rect, theme: Theme, app: &App) {
     f.render_widget(Paragraph::new(right).style(Style::new().bg(theme.mantle)), area);
 }
 
+// 窗格的行是手写排版的喵~ 比 Widget 走一遍表格快很多，还能顺手贴文件夹大小
 #[allow(clippy::too_many_arguments)]
 fn draw_pane(
     f: &mut Frame,
@@ -125,69 +131,48 @@ fn draw_pane(
     }
     let parent_area = Rect::new(inner.x, inner.y, inner.width, 1);
     let list = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
-    let width = list.width;
+    let width = list.width as usize;
     let show_age = show_meta && width >= 42;
     let show_size = show_meta && width >= 28;
     let has_git = pane.git.is_some();
-    let mut constraints = if show_age {
-        vec![Constraint::Length(2), Constraint::Min(6), Constraint::Length(6), Constraint::Length(5)]
-    } else if show_size {
-        vec![Constraint::Length(2), Constraint::Min(6), Constraint::Length(6)]
-    } else {
-        vec![Constraint::Length(2), Constraint::Min(4)]
-    };
-    if has_git {
-        constraints.push(Constraint::Length(2));
-    }
-    let parent_cells = |theme: Theme| {
-        let mut cells = vec![
-            Cell::from(Span::styled(" ", Style::new())),
-            Cell::from(Line::from(vec![
-                Span::raw("  "),
-                Span::styled("\u{f062} ", Style::new().fg(theme.accent2)),
-                Span::styled("上级目录", Style::new().fg(theme.text)),
-            ])),
-        ];
-        if show_size {
-            cells.push(Cell::from(Line::from(Span::styled("—", Style::new().fg(theme.overlay))).right_aligned()));
-        }
-        if show_age {
-            cells.push(Cell::from(Line::from(Span::styled("—", Style::new().fg(theme.overlay))).right_aligned()));
-        }
-        if has_git {
-            cells.push(Cell::from("  "));
-        }
-        Row::new(cells)
-    };
+    // 右边几列都是定宽的，剩下的宽度全留给名字喵~
+    let size_width = if show_size { 7 } else { 0 };
+    let age_width = if show_age { 6 } else { 0 };
+    let git_width = if has_git { 3 } else { 0 };
+    let name_width = width.saturating_sub(size_width + age_width + git_width).max(6);
 
-    f.render_widget(
-        Table::new(vec![parent_cells(theme)], constraints.clone())
-            .style(Style::new().bg(theme.base))
-            .column_spacing(1),
-        parent_area,
-    );
+    let mut parent_spans = vec![
+        Span::styled(" ", Style::new()),
+        Span::raw("  "),
+        Span::styled("\u{f062} ", Style::new().fg(theme.accent2)),
+        Span::styled("上级目录", Style::new().fg(theme.text)),
+    ];
+    pad_spans(&mut parent_spans, name_width);
+    if show_size {
+        parent_spans.push(Span::styled(format!("{:>6} ", "—"), Style::new().fg(theme.overlay)));
+    }
+    if show_age {
+        parent_spans.push(Span::styled(format!("{:>5} ", "—"), Style::new().fg(theme.overlay)));
+    }
+    if has_git {
+        parent_spans.push(Span::raw("   "));
+    }
+    let mut lines = Vec::with_capacity(list.height as usize);
+    lines.push(Line::from(parent_spans));
     if interactive {
         hits.push((parent_area, Hit::Parent(index)));
     }
 
     if pane.entries.is_empty() {
         pane.offset = 0;
-        if interactive && list.height > 0 {
-            let (glyph, color) = if pane.error.is_some() { ("\u{f071}", theme.red) } else { ("\u{f07b}", theme.overlay) };
-            let body = pane.error.clone().unwrap_or_else(|| "这里空空的喵~".into());
-            let mid = Layout::vertical([Constraint::Fill(1), Constraint::Length(2), Constraint::Fill(1)])
-                .split(list)[1];
-            f.render_widget(
-                Paragraph::new(vec![
-                    Line::from(Span::styled(format!("{glyph}  {body}"), Style::new().fg(color))),
-                    Line::from(Span::styled("按 n 放一个新东西进来吧", Style::new().fg(theme.overlay))),
-                ])
-                .alignment(Alignment::Center)
-                .wrap(Wrap { trim: true })
-                .style(Style::new().bg(theme.base)),
-                mid,
-            );
-        }
+        let empty = Line::from(Span::styled(
+            if pane.error.is_some() { "\u{f071}  这里打不开喵" } else { "\u{f07b}  这里空空的喵~" },
+            Style::new().fg(if pane.error.is_some() { theme.red } else { theme.overlay }),
+        ));
+        lines.push(Line::from(""));
+        lines.push(empty.alignment(Alignment::Center));
+        lines.push(Line::from("按 n 放一个新东西进来吧").alignment(Alignment::Center));
+        f.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.base)), list);
         return;
     }
 
@@ -201,78 +186,113 @@ fn draw_pane(
     for entry in &mut entries[offset..end] {
         entry.load_meta();
     }
-    let mut rows = Vec::with_capacity(end.saturating_sub(offset));
     for row_index in offset..end {
         let entry = &entries[row_index];
         let marked = selected.contains(&entry.path);
         let selected_row = row_index == cursor_row;
-        let bar = if selected_row { "\u{258c}" } else { " " };
-        let mut name = vec![
-            Span::styled(if marked { "\u{f111} " } else { "  " }, Style::new().fg(theme.accent)),
-            Span::styled(
-                entry.icon.as_deref().unwrap_or(fsx::glyph(entry.kind)),
-                Style::new().fg(file_color(entry.kind, theme)),
-            ),
-            Span::raw(" "),
-        ];
-        name.push(Span::styled(
-            entry.name.as_str(),
-            if entry.is_dir {
-                Style::new()
-                    .fg(if marked {
-                        theme.accent
-                    } else if entry.dot {
-                        theme.accent2
-                    } else {
-                        theme.text
-                    })
-                    .add_modifier(Modifier::BOLD)
-            } else if marked {
-                Style::new().fg(theme.accent)
-            } else if entry.dot {
-                // 点文件披上小紫粉的斗篷，一眼就认出来喵~
-                Style::new().fg(theme.accent2)
-            } else {
-                Style::new().fg(theme.text)
-            },
+        let mut spans = Vec::with_capacity(8);
+        spans.push(Span::styled(
+            if selected_row { "\u{258c}" } else { " " },
+            Style::new().fg(theme.accent),
         ));
+        spans.push(Span::styled(
+            if marked { "\u{f111} " } else { "  " },
+            Style::new().fg(theme.accent),
+        ));
+        spans.push(Span::styled(
+            entry.icon.as_deref().unwrap_or(fsx::glyph(entry.kind)),
+            Style::new().fg(file_color(entry.kind, theme)),
+        ));
+        spans.push(Span::raw(" "));
+        // 名字太长就削一削，尾巴上挂个省略号喵~
+        let icon_width = str_width(entry.icon.as_deref().unwrap_or(fsx::glyph(entry.kind)));
+        let lead = 4 + icon_width;
+        let name = fit_name(&entry.name, name_width.saturating_sub(lead).max(1));
+        let name_style = if entry.is_dir {
+            Style::new()
+                .fg(if marked {
+                    theme.accent
+                } else if entry.dot {
+                    theme.accent2
+                } else {
+                    theme.text
+                })
+                .add_modifier(Modifier::BOLD)
+        } else if marked {
+            Style::new().fg(theme.accent)
+        } else if entry.dot {
+            // 点文件披上小紫粉的斗篷，一眼就认出来喵~
+            Style::new().fg(theme.accent2)
+        } else {
+            Style::new().fg(theme.text)
+        };
+        let mut used = lead + str_width(name.as_str());
+        spans.push(Span::styled(name, name_style));
         if entry.is_symlink {
-            name.push(Span::styled(" →", Style::new().fg(theme.overlay)));
+            spans.push(Span::styled(" →", Style::new().fg(theme.overlay)));
+            used += 2;
         }
-        let mut cells = vec![
-            Cell::from(Span::styled(bar, Style::new().fg(theme.accent))),
-            Cell::from(Line::from(name)),
-        ];
+        if used < name_width {
+            spans.push(Span::raw(" ".repeat(name_width - used)));
+        }
         if show_size {
+            // 文件夹的大小要钻进里面数，列表里先不拖着它，按 i 看详情喵~
             let size = if entry.is_dir { "—".to_string() } else { fsx::human_size(entry.size) };
-            cells.push(Cell::from(Line::from(Span::styled(size, Style::new().fg(theme.subtext))).right_aligned()));
+            spans.push(Span::styled(format!("{size:>6} "), Style::new().fg(theme.subtext)));
         }
         if show_age {
-            cells.push(Cell::from(Line::from(Span::styled(fsx::age(entry.modified), Style::new().fg(theme.overlay))).right_aligned()));
+            let age = fsx::age(entry.modified);
+            spans.push(Span::styled(format!("{age:>5} "), Style::new().fg(theme.overlay)));
         }
         if has_git {
-            cells.push(match &entry.git {
+            match &entry.git {
                 Some(code) => {
                     let (icon, color) = git_marker(code, theme);
-                    Cell::from(Line::from(Span::styled(format!("{icon} "), Style::new().fg(color))))
+                    spans.push(Span::styled(format!("{icon}  "), Style::new().fg(color)));
                 }
-                None => Cell::from("  "),
-            });
+                None => spans.push(Span::raw("   ")),
+            }
         }
-        let row = Row::new(cells);
-        rows.push(if selected_row { row.style(Style::new().bg(theme.surface0)) } else { row });
+        let mut line = Line::from(spans);
+        if selected_row {
+            line = line.style(Style::new().bg(theme.surface0));
+        }
+        lines.push(line);
+        if interactive {
+            hits.push((Rect::new(list.x, list.y + (row_index - offset) as u16, list.width, 1), Hit::Row(index, row_index)));
+        }
     }
-    let table = Table::new(rows, constraints)
-        .style(Style::new().bg(theme.base))
-        .column_spacing(1);
-    f.render_widget(table, list);
+    f.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.base)), list);
+}
 
-    if interactive {
-        for row in 0..end.saturating_sub(offset) {
-            let rect = Rect::new(list.x, list.y + row as u16, list.width, 1);
-            hits.push((rect, Hit::Row(index, offset + row)));
-        }
+fn str_width(text: &str) -> usize {
+    UnicodeWidthStr::width(text)
+}
+
+// 把一行凑满名字那一列，右边固定列才对得齐喵~
+fn pad_spans(spans: &mut Vec<Span<'static>>, target: usize) {
+    let used: usize = spans.iter().map(|span| str_width(span.content.as_ref())).sum();
+    if used < target {
+        spans.push(Span::raw(" ".repeat(target - used)));
     }
+}
+
+fn fit_name(name: &str, room: usize) -> String {
+    if str_width(name) <= room {
+        return name.to_string();
+    }
+    let mut out = String::new();
+    let mut width = 0;
+    for ch in name.chars() {
+        let ch_width = ch.width().unwrap_or(0);
+        if width + ch_width + 1 > room {
+            break;
+        }
+        width += ch_width;
+        out.push(ch);
+    }
+    out.push('…');
+    out
 }
 
 fn visible_offset(cursor: usize, current: usize, total: usize, height: usize) -> usize {

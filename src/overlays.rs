@@ -36,7 +36,7 @@ pub fn draw_modal(f: &mut Frame, app: &mut App, area: Rect, theme: Theme) {
         Modal::Confirm(confirm) => dialogs::draw_confirm(f, confirm, area, theme, &mut app.hits),
         Modal::Conflict(conflict) => dialogs::draw_conflict(f, conflict, area, theme, &mut app.hits),
         Modal::Input(input) => dialogs::draw_input(f, input, area, theme, &mut app.hits),
-        Modal::Info(info) => popups::draw_info(f, info, area, theme, &mut app.hits),
+        Modal::Info(info) => popups::draw_info(f, info, area, theme, &mut app.hits, &mut app.dir_sizes),
         Modal::Compress(dialog) => popups::draw_compress(f, dialog, area, theme, &mut app.hits),
         Modal::Search(search) => draw_search(f, search, &app.settings.icons, area, theme, &mut app.hits),
         Modal::MultiInfo(info) => popups::draw_multi_info(f, info, area, theme, &mut app.hits),
@@ -230,13 +230,13 @@ fn action_color(action: MenuAction, theme: Theme) -> Color {
         MenuAction::Delete | MenuAction::Quit => theme.red,
         MenuAction::ExtractHere | MenuAction::ExtractOther | MenuAction::Compress => theme.peach,
         MenuAction::Convert => theme.teal,
-        MenuAction::Parent | MenuAction::Refresh => theme.accent2,
+        MenuAction::Parent => theme.accent2,
         MenuAction::SelectAll => theme.accent,
         MenuAction::Settings => theme.accent2,
     }
 }
 
-const HELP: [(&str, &str); 26] = [
+const HELP: [(&str, &str); 28] = [
     ("↑↓ / jk", "上下浏览"),
     ("Enter / l", "编辑文件、进入文件夹 / 压缩包"),
     ("v", "全屏看图（图片文件）"),
@@ -247,9 +247,11 @@ const HELP: [(&str, &str); 26] = [
     ("Tab / ← →", "切换左右窗格"),
     ("Space", "选中并向下移动"),
     ("a", "全选 / 全不选"),
+    ("s", "切换排序（名称 / 大小 / 时间）"),
+    ("y", "复制选中项路径"),
     ("m / 右键", "居中操作菜单"),
     ("n / t", "批量新建文件夹 / 文件"),
-    ("i", "详细信息 / 多选汇总"),
+    ("i", "详细信息（文件夹会递归数大小）/ 多选汇总"),
     ("r", "重命名"),
     ("p", "编辑权限（rwx 权限位）"),
     ("d", "删除"),
@@ -370,7 +372,10 @@ fn draw_search(
             x += chip_width + 1;
         }
         if !search.chars.is_empty() {
-            let count = if search.results.is_empty() {
+            // 后台还在数的时候先打个招呼，别让人以为没结果喵~
+            let count = if search.pending {
+                format!("\u{f110} 搜索中… {}", search.results.len())
+            } else if search.results.is_empty() {
                 "没有结果".to_string()
             } else {
                 format!("{} 个结果", search.results.len())

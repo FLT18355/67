@@ -519,6 +519,34 @@ pub fn age(modified: Option<SystemTime>) -> String {
     }
 }
 
+/// 递归数一数文件夹有多沉喵~ 只在后台小助手线程里跑，上限防止掉进无底洞
+pub fn dir_size(path: &Path) -> Option<u64> {
+    // 太多小东西就数到这儿收手，界面不能为它等太久喵~
+    const LIMIT: usize = 400_000;
+    let mut total = 0u64;
+    let mut seen = 0usize;
+    let mut stack: Vec<PathBuf> = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(read) = fs::read_dir(&dir) else { continue };
+        for item in read.flatten() {
+            seen += 1;
+            if seen > LIMIT {
+                return Some(total);
+            }
+            // 不跟着符号链接跑，免得绕圈圈喵~
+            let Ok(meta) = item.file_type() else { continue };
+            if meta.is_dir() {
+                stack.push(item.path());
+            } else if meta.is_file() {
+                if let Ok(info) = item.metadata() {
+                    total = total.saturating_add(info.len());
+                }
+            }
+        }
+    }
+    Some(total)
+}
+
 pub fn lexists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }

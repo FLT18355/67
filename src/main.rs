@@ -145,7 +145,8 @@ fn run(left: PathBuf, right: PathBuf, cwd_file: Option<PathBuf>) -> io::Result<(
             break;
         }
         let mut idle = true;
-        if event::poll(Duration::from_millis(120))? {
+        // 稍微短一点的等待，后台小助手的成果能快点贴上来喵~
+        if event::poll(Duration::from_millis(60))? {
             idle = false;
             let mut batch = 0;
             loop {
@@ -186,6 +187,14 @@ fn run(left: PathBuf, right: PathBuf, cwd_file: Option<PathBuf>) -> io::Result<(
             dirty = true;
         }
         if app.poll_summary() {
+            dirty = true;
+        }
+        // 后台数文件夹大小的小助手交作业啦喵~
+        if app.poll_dir_sizes() {
+            dirty = true;
+        }
+        // 递归搜索有结果了也攥过来喵~
+        if app.poll_search() {
             dirty = true;
         }
         if let Some(path) = app.editor.take() {
@@ -378,12 +387,14 @@ fn print_help() {
          Tab/←→     切换左右窗格\n  \
          Space      选中并向下移动\n  \
          a          全选 / 全不选\n  \
-         m/右键     居中操作菜单（复制、移动、解压、压缩…）\n  \
+         s          切换排序（名称 / 大小 / 修改时间）\n  \
+         y          复制选中项路径（Termux / wl-copy / OSC 52）\n  \
+         m/右键     居中操作菜单（一次显示 20 个按钮）\n  \
          n / t      批量新建文件夹 / 文件（逗号分隔）\n  \
          r          重命名\n  \
          d          删除\n  \
          x          用系统程序打开\n  \
-         i          单个文件 / 文件夹的详细信息\n  \
+         i          详细信息（文件夹会递归统计总大小）\n  \
          e / E      解压到当前 / 对面窗格\n  \
          z          打开压缩设置（tar / zip / 7z 等）\n  \
          A          转音频格式（需要 ffmpeg）\n  \

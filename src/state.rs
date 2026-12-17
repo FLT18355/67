@@ -292,7 +292,6 @@ pub enum MenuAction {
     Bookmarks,
     BookmarkAdd,
     Chmod,
-    Refresh,
     Settings,
     Quit,
 }
@@ -318,7 +317,6 @@ impl MenuAction {
             Self::BookmarkAdd => "收藏当前目录",
             Self::Chmod => "权限编辑",
             Self::SelectAll => "全选 / 反选",
-            Self::Refresh => "刷新",
             Self::Settings => "设置",
             Self::Quit => "退出 67",
         }
@@ -344,7 +342,6 @@ impl MenuAction {
             Self::BookmarkAdd => "B",
             Self::Chmod => "p",
             Self::SelectAll => "a",
-            Self::Refresh => "F5",
             Self::Settings => "F2",
             Self::Quit => "q",
         }
@@ -370,7 +367,6 @@ impl MenuAction {
             Self::BookmarkAdd => "\u{f02e}",
             Self::Chmod => "\u{f023}",
             Self::SelectAll => "\u{f046}",
-            Self::Refresh => "\u{f021}",
             Self::Settings => "\u{f013}",
             Self::Quit => "\u{f011}",
         }
@@ -381,7 +377,6 @@ pub struct MenuEntry {
     pub action: MenuAction,
     pub enabled: bool,
 }
-
 pub struct Menu {
     pub cursor: usize,
     pub entries: Vec<MenuEntry>,
@@ -389,8 +384,8 @@ pub struct Menu {
 
 impl Menu {
     pub const COLUMNS: usize = 2;
-    // 一次最多显示五行两列，也就是十个小按钮喵~
-    pub const VISIBLE_ROWS: usize = 5;
+    // 一次最多显示十行两列，也就是二十个小按钮喵~
+    pub const VISIBLE_ROWS: usize = 10;
 
     pub fn rows(&self) -> usize {
         self.entries.len().div_ceil(Self::COLUMNS)
@@ -555,6 +550,8 @@ pub struct SearchModal {
     pub offset: usize,
     pub truncated: bool,
     pub recursive: bool,
+    /// 递归搜索丢给后台跑了，这个小旗子亮着就是在数喵~
+    pub pending: bool,
     pub error: Option<String>,
 }
 
@@ -589,6 +586,12 @@ pub struct App {
     pub editor: Option<PathBuf>,
     pub viewer: Option<PathBuf>,
     pub bookmark_category: String,
+    /// 文件夹大小的小账本喵~ 后台慢慢数，界面先用「…」占位
+    pub dir_sizes: DirSizes,
+    /// 递归搜索也交给后台，敲字不会卡卡的喵~
+    search_tx: std::sync::mpsc::Sender<SearchRequest>,
+    search_rx: std::sync::mpsc::Receiver<SearchAnswer>,
+    search_seq: u64,
     /// git 状态在后台排队问，主线程只管收答案喵~
     git_tx: std::sync::mpsc::Sender<(usize, u64, PathBuf)>,
     git_rx: std::sync::mpsc::Receiver<(usize, u64, PathBuf, Option<fsx::GitStatus>)>,
@@ -603,6 +606,101 @@ pub struct App {
 }
 
 pub const SETTINGS_CATEGORIES: usize = 4;
+
+/// 递给搜索小助手的活儿喵~
+struct SearchRequest {
+    seq: u64,
+    base: PathBuf,
+    query: String,
+    show_hidden: bool,
+}
+
+struct SearchAnswer {
+    seq: u64,
+    results: Vec<PathBuf>,
+    truncated: bool,
+}
+
+/// 文件夹大小的小账本喵~ 一个后台小助手专门替界面跑腿数数
+pub struct DirSizes {
+    tx: std::sync::mpsc::Sender<PathBuf>,
+    rx: std::sync::mpsc::Receiver<(PathBuf, Option<u64>)>,
+    cache: std::collections::HashMap<PathBuf, Option<u64>>,
+    inflight: std::collections::HashSet<PathBuf>,
+}
+
+impl DirSizes {
+    pub fn new() -> Self {
+        let (tx, task_rx) = std::sync::mpsc::channel::<PathBuf>();
+        let (done_tx, rx) = std::sync::mpsc::channel::<(PathBuf, Option<u64>)>();
+        std::thread::spawn(move || {
+            // 一个一个慢慢数，别抢主线程的口粮喵~
+            while let Ok(path) = task_rx.recv() {
+                let size = fsx::dir_size(&path);
+                if done_tx.send((path, size)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            tx,
+            rx,
+            cache: std::collections::HashMap::new(),
+            inflight: std::collections::HashSet::new(),
+        }
+    }
+
+    /// 收到后台的答案就记进账本，顺便告诉界面「变了」喵
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok((path, size)) = self.rx.try_recv() {
+            self.inflight.remove(&path);
+            self.cache.insert(path, size);
+            changed = true;
+        }
+        changed
+    }
+
+    /// 问一句这个文件夹有多重：数好了就直接给，没数好就排个队喵~
+    pub fn size_of(&mut self, path: &Path) -> Option<u64> {
+        if let Some(size) = self.cache.get(path) {
+            return *size;
+        }
+        self.queue(path);
+        None
+    }
+
+    /// 排个队去数，同一只文件夹不重复排队喵~
+    fn queue(&mut self, path: &Path) {
+        if !self.inflight.insert(path.to_path_buf()) {
+            return;
+        }
+        // 账本别长得太大，超过就从头记喵~
+        if self.cache.len() > 4096 {
+            self.cache.clear();
+        }
+        let _ = self.tx.send(path.to_path_buf());
+    }
+
+    /// 只是提前暖一下，排队里已经挤着活儿就先不凑热闹喵~
+    pub fn prefetch(&mut self, path: &Path) {
+        if self.cache.contains_key(path) || self.inflight.contains(path) || self.inflight.len() >= 2 {
+            return;
+        }
+        self.queue(path);
+    }
+
+    /// 目录变过了，它和它家小孩子的尺寸要重新数喵~
+    pub fn forget(&mut self, dir: &Path) {
+        self.cache.retain(|path, _| path.as_path() != dir && path.parent() != Some(dir));
+    }
+}
+
+impl Default for DirSizes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 pub fn settings_option_count(category: usize) -> usize {
     match category {
@@ -656,6 +754,25 @@ impl App {
                 }
             }
         });
+        // 另一条小通道：递归搜索也丢给后台跑，敲字不用等它数完喵~
+        let (search_tx, search_job_rx) = std::sync::mpsc::channel::<SearchRequest>();
+        let (search_done_tx, search_rx) = std::sync::mpsc::channel::<SearchAnswer>();
+        std::thread::spawn(move || {
+            while let Ok(mut job) = search_job_rx.recv() {
+                // 手指还在敲，就只跑最后那一下喵~
+                while let Ok(next) = search_job_rx.try_recv() {
+                    job = next;
+                }
+                std::thread::sleep(Duration::from_millis(70));
+                while let Ok(next) = search_job_rx.try_recv() {
+                    job = next;
+                }
+                let (results, truncated) = fsx::search(&job.base, job.show_hidden, &job.query, 500);
+                if search_done_tx.send(SearchAnswer { seq: job.seq, results, truncated }).is_err() {
+                    break;
+                }
+            }
+        });
         let mut app = Self {
             panes,
             active: 0,
@@ -670,6 +787,10 @@ impl App {
             editor: None,
             viewer: None,
             bookmark_category: DEFAULT_BOOKMARK_CATEGORY.into(),
+            dir_sizes: DirSizes::new(),
+            search_tx,
+            search_rx,
+            search_seq: 0,
             git_tx,
             git_rx,
             git_seq: [0; 2],
@@ -733,6 +854,7 @@ impl App {
     pub fn reload_all(&mut self) {
         let settings = self.settings.clone();
         for pane in &mut self.panes {
+            self.dir_sizes.forget(&pane.path);
             pane.reload(&settings);
         }
         self.request_git();
@@ -740,8 +862,51 @@ impl App {
 
     pub fn refresh(&mut self, index: usize) {
         let settings = self.settings.clone();
+        self.dir_sizes.forget(&self.panes[index].path);
         self.panes[index].reload(&settings);
         self.request_git();
+    }
+
+    /// 后台小助手数完一个文件夹就翻开账本，界面跟着重画一格喵~
+    pub fn poll_dir_sizes(&mut self) -> bool {
+        self.dir_sizes.poll()
+    }
+
+    /// 递归搜索的结果回来了就贴进搜索窗口，慢半拍也不会贴错喵~
+    pub fn poll_search(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(answer) = self.search_rx.try_recv() {
+            if answer.seq != self.search_seq {
+                continue;
+            }
+            if let Modal::Search(search) = &mut self.modal {
+                search.results = answer.results;
+                search.truncated = answer.truncated;
+                search.selected = 0;
+                search.offset = 0;
+                search.pending = false;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// 把递归搜索排给后台，顺便记一个新序号喵~
+    pub fn queue_search(&mut self) {
+        let (base, query, show_hidden) = match &self.modal {
+            Modal::Search(search) => (
+                search.base.clone(),
+                search.chars.iter().collect::<String>(),
+                self.settings.show_hidden,
+            ),
+            _ => return,
+        };
+        self.search_seq += 1;
+        let seq = self.search_seq;
+        if let Modal::Search(search) = &mut self.modal {
+            search.pending = true;
+        }
+        let _ = self.search_tx.send(SearchRequest { seq, base, query, show_hidden });
     }
 
     pub fn targets(&self) -> Vec<PathBuf> {

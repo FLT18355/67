@@ -9,8 +9,5 @@ path = "src/main.rs"
 
 [dependencies]
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
-
-[profile.release]
-opt-level = "z"
-lto = true
-strip = true
+# 量字宽的小尺子喵~ 排版表格和截断名字都靠它
+unicode-width = "0.2"

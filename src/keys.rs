@@ -66,6 +66,8 @@ impl App {
             KeyCode::Backspace | KeyCode::Char('h') if !ctrl => self.go_parent(),
             KeyCode::Char(' ') => self.panes[self.active].toggle(),
             KeyCode::Char('a') if !ctrl => self.select_all(),
+            KeyCode::Char('s') if !ctrl => self.cycle_sort(),
+            KeyCode::Char('y') if !ctrl => self.copy_path(),
             KeyCode::Char('m') if !ctrl => self.open_menu(),
             KeyCode::Char('n') if !ctrl => self.open_create(true),
             KeyCode::Char('t') if !ctrl => self.open_create(false),
