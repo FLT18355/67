@@ -30,6 +30,8 @@ pub enum Hit {
     Conflict(usize),
     Confirm(bool),
     CreateMode(bool),
+    BatchApply,
+    BatchCancel,
     CompressFormat(usize),
     CompressStart,
     CompressCancel,
@@ -543,6 +545,17 @@ pub struct BookmarksModal {
     pub selected: usize,
 }
 
+// 批量重命名的小窗口喵~ 上面写模式，下面看预览
+pub struct BatchModal {
+    pub paths: Vec<PathBuf>,
+    pub is_dir: bool,
+    pub chars: Vec<char>,
+    pub cursor: usize,
+    /// (旧名字, 新名字) 的预览，改动模式就重算一次喵~
+    pub preview: Vec<(String, String)>,
+    pub error: Option<String>,
+}
+
 pub struct ChmodModal {
     pub paths: Vec<PathBuf>,
     pub mode: u32,
@@ -579,6 +592,7 @@ pub enum Modal {
     MultiInfo(MultiInfoModal),
     Bookmarks(BookmarksModal),
     Chmod(ChmodModal),
+    Batch(BatchModal),
     Help { scroll: u16 },
 }
 

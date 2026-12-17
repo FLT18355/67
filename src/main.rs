@@ -2,6 +2,7 @@
 mod actions;
 mod archive;
 mod archive_actions;
+mod batch;
 mod dialogs;
 mod fsx;
 mod keys;
