@@ -48,8 +48,39 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     overlays::draw_modal(f, app, area, theme);
 }
 
-fn draw_header(f: &mut Frame, area: Rect, theme: Theme, app: &App) {
+fn draw_header(f: &mut Frame, area: Rect, theme: Theme, app: &mut App) {
     f.render_widget(Block::new().style(Style::new().bg(theme.mantle)), area);
+    // 开了美化就让 starship 来当顶栏，没开就用我们自己的小招牌喵~
+    if app.settings.starship {
+        let dir = app.panes[app.active].path.clone();
+        app.starship.ensure(&dir);
+        if !app.starship.failed() && !app.starship.spans().is_empty() {
+            f.render_widget(
+                Paragraph::new(Line::from(app.starship.spans().to_vec()))
+                    .style(Style::new().bg(theme.mantle)),
+                area,
+            );
+            return;
+        }
+        // 没装 starship 就直接用回自己的招牌，装了但还没跑完先说一声喵~
+        if app.starship.failed() {
+            return draw_default_header(f, area, theme, app);
+        }
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw(" "),
+                Span::styled("\u{f141} ", Style::new().fg(theme.accent2)),
+                Span::styled("starship 顶栏准备中…", Style::new().fg(theme.overlay)),
+            ]))
+            .style(Style::new().bg(theme.mantle)),
+            area,
+        );
+        return;
+    }
+    draw_default_header(f, area, theme, app);
+}
+
+fn draw_default_header(f: &mut Frame, area: Rect, theme: Theme, app: &App) {
     let left = Line::from(vec![
         Span::raw(" "),
         Span::styled("\u{f005} ", Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
@@ -157,11 +188,15 @@ fn draw_pane(
     if has_git {
         parent_spans.push(Span::raw("   "));
     }
-    let mut lines = Vec::with_capacity(list.height as usize);
-    lines.push(Line::from(parent_spans));
+    // 上级目录独占窗格的第一行，不再留空一行喵~
+    f.render_widget(
+        Paragraph::new(Line::from(parent_spans)).style(Style::new().bg(theme.base)),
+        parent_area,
+    );
     if interactive {
         hits.push((parent_area, Hit::Parent(index)));
     }
+    let mut lines = Vec::with_capacity(list.height as usize);
 
     if pane.entries.is_empty() {
         pane.offset = 0;
@@ -169,7 +204,10 @@ fn draw_pane(
             if pane.error.is_some() { "\u{f071}  这里打不开喵" } else { "\u{f07b}  这里空空的喵~" },
             Style::new().fg(if pane.error.is_some() { theme.red } else { theme.overlay }),
         ));
-        lines.push(Line::from(""));
+        let mid = (list.height / 2).saturating_sub(1) as usize;
+        for _ in 0..mid {
+            lines.push(Line::from(""));
+        }
         lines.push(empty.alignment(Alignment::Center));
         lines.push(Line::from("按 n 放一个新东西进来吧").alignment(Alignment::Center));
         f.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.base)), list);

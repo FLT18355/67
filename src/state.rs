@@ -118,6 +118,8 @@ pub struct SettingsData {
     pub dirs_first: bool,
     pub confirm_delete: bool,
     pub show_meta: bool,
+    /// 顶栏借 starship 漂漂亮亮地显示，默认关着喵~
+    pub starship: bool,
     pub graphics: GraphicsMode,
     pub icons: fsx::IconRules,
     pub bookmarks: Vec<Bookmark>,
@@ -132,6 +134,7 @@ impl Default for SettingsData {
             dirs_first: true,
             confirm_delete: true,
             show_meta: true,
+            starship: false,
             graphics: GraphicsMode::Kitty,
             icons: fsx::IconRules::default(),
             bookmarks: Vec::new(),
@@ -588,6 +591,8 @@ pub struct App {
     pub bookmark_category: String,
     /// 文件夹大小的小账本喵~ 后台慢慢数，界面先用「…」占位
     pub dir_sizes: DirSizes,
+    /// starship 顶栏，开启后由后台小助手去问喵~
+    pub starship: crate::starship::Bar,
     /// 递归搜索也交给后台，敲字不会卡卡的喵~
     search_tx: std::sync::mpsc::Sender<SearchRequest>,
     search_rx: std::sync::mpsc::Receiver<SearchAnswer>,
@@ -704,7 +709,7 @@ impl Default for DirSizes {
 
 pub fn settings_option_count(category: usize) -> usize {
     match category {
-        0 => 3,
+        0 => 4,
         1 => 3,
         2 => 2,
         _ => 0,
@@ -788,6 +793,7 @@ impl App {
             viewer: None,
             bookmark_category: DEFAULT_BOOKMARK_CATEGORY.into(),
             dir_sizes: DirSizes::new(),
+            starship: crate::starship::Bar::new(),
             search_tx,
             search_rx,
             search_seq: 0,
@@ -949,9 +955,10 @@ impl App {
         let Some(path) = self.config_path.clone() else { return };
         let s = &self.settings;
         let mut text = format!(
-            "# 67 · 配置文件\n\n[appearance]\ntheme = {}\nshow_meta = {}\ngraphics = \"{}\"\n\n[browse]\nshow_hidden = {}\ndirs_first = {}\nsort = \"{}\"\n\n[actions]\nconfirm_delete = {}\n",
+            "# 67 · 配置文件\n\n[appearance]\ntheme = {}\nshow_meta = {}\nstarship = {}\ngraphics = \"{}\"\n\n[browse]\nshow_hidden = {}\ndirs_first = {}\nsort = \"{}\"\n\n[actions]\nconfirm_delete = {}\n",
             s.theme,
             s.show_meta,
+            s.starship,
             s.graphics.label().to_lowercase(),
             s.show_hidden,
             s.dirs_first,
@@ -1087,6 +1094,7 @@ fn load_config() -> SettingsData {
             "show_hidden" | "hidden" => data.show_hidden = parse_bool(value),
             "confirm_delete" | "confirm" => data.confirm_delete = parse_bool(value),
             "show_meta" | "meta" => data.show_meta = parse_bool(value),
+            "starship" | "topbar" => data.starship = parse_bool(value),
             "graphics" | "protocol" => {
                 data.graphics = if value.eq_ignore_ascii_case("chafa") {
                     GraphicsMode::Chafa

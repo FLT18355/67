@@ -352,6 +352,7 @@ fn option_defs(category: usize) -> Vec<(&'static str, &'static str, &'static str
             ("\u{f1fc}", "配色主题", "Catppuccin 家族与紫糖，左右切换立刻生效"),
             ("\u{f0ce}", "显示大小与时间", "列表里显示体积和修改时间两列"),
             ("\u{f03e}", "看图协议", "全屏看图用 Kitty 图形或 Chafa 字符渲染"),
+            ("\u{f141}", "Starship 顶栏", "用本机 starship 的输出替换顶部标题（需要已安装）"),
         ],
         1 => vec![
             ("\u{f06e}", "显示隐藏文件", "把以 . 开头的小秘密也放出来"),
@@ -371,6 +372,7 @@ fn value_text(category: usize, index: usize, settings: &SettingsData, theme: The
         (0, 0) => (format!("{}  ›", theme::theme(settings.theme).name), theme.accent2),
         (0, 1) => toggle_span(settings.show_meta, theme),
         (0, 2) => (settings.graphics.label().to_string(), theme.peach),
+        (0, 3) => toggle_span(settings.starship, theme),
         (1, 0) => toggle_span(settings.show_hidden, theme),
         (1, 1) => (settings.sort.label().to_string(), theme.blue),
         (1, 2) => toggle_span(settings.dirs_first, theme),

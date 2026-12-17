@@ -11,6 +11,7 @@ mod overlays;
 mod popups;
 mod settings_actions;
 mod settings_view;
+mod starship;
 mod state;
 mod theme;
 mod ui;
@@ -195,6 +196,10 @@ fn run(left: PathBuf, right: PathBuf, cwd_file: Option<PathBuf>) -> io::Result<(
         }
         // 递归搜索有结果了也攥过来喵~
         if app.poll_search() {
+            dirty = true;
+        }
+        // starship 顶栏画好新的一行就换上去喵~
+        if app.starship.poll() {
             dirty = true;
         }
         if let Some(path) = app.editor.take() {

@@ -111,6 +111,13 @@ impl App {
                 self.settings.graphics = self.settings.graphics.toggle(delta.signum());
                 false
             }
+            (0, 3) => {
+                self.settings.starship = !self.settings.starship;
+                if !self.settings.starship {
+                    self.starship.clear();
+                }
+                false
+            }
             (1, 0) => {
                 self.settings.show_hidden = !self.settings.show_hidden;
                 true
