@@ -118,6 +118,11 @@ impl App {
                 }
                 false
             }
+            (0, 4) => {
+                self.settings.git_status = !self.settings.git_status;
+                self.reload_all();
+                false
+            }
             (1, 0) => {
                 self.settings.show_hidden = !self.settings.show_hidden;
                 true

@@ -120,6 +120,8 @@ pub struct SettingsData {
     pub show_meta: bool,
     /// 顶栏借 starship 漂漂亮亮地显示，默认关着喵~
     pub starship: bool,
+    /// 窗格标题的分支和列表里的 git 小标记，默认也关着喵~
+    pub git_status: bool,
     pub graphics: GraphicsMode,
     pub icons: fsx::IconRules,
     pub bookmarks: Vec<Bookmark>,
@@ -135,6 +137,7 @@ impl Default for SettingsData {
             confirm_delete: true,
             show_meta: true,
             starship: false,
+            git_status: false,
             graphics: GraphicsMode::Kitty,
             icons: fsx::IconRules::default(),
             bookmarks: Vec::new(),
@@ -217,7 +220,11 @@ impl Pane {
             .unwrap_or(0);
         self.set_cursor(index);
         // git 状态改成后台去问，进来先秒开，标记一会儿自己补上喵~
-        let root = if self.archive.is_none() { fsx::git_root(&self.path) } else { None };
+        let root = if settings.git_status && self.archive.is_none() {
+            fsx::git_root(&self.path)
+        } else {
+            None
+        };
         if root != self.git_root {
             self.git_root = root;
             self.git = None;
@@ -709,7 +716,7 @@ impl Default for DirSizes {
 
 pub fn settings_option_count(category: usize) -> usize {
     match category {
-        0 => 4,
+        0 => 5,
         1 => 3,
         2 => 2,
         _ => 0,
@@ -811,6 +818,16 @@ impl App {
 
     // 只给仓库里的窗格排队，省得在普通目录瞎跑 git 喵~
     pub fn request_git(&mut self) {
+        if !self.settings.git_status {
+            // 开关关掉就把之前的标记擦干净，不占地方喵~
+            for pane in &mut self.panes {
+                pane.git = None;
+                pane.git_root = None;
+                pane.git_marks = fsx::GitMarks::default();
+                pane.apply_git_marks();
+            }
+            return;
+        }
         for index in 0..2 {
             let pane = &self.panes[index];
             if pane.archive.is_some() || pane.git_root.is_none() {
@@ -825,6 +842,9 @@ impl App {
 
     // 收到后台小助手的答案就贴到窗格上，顺便说一声“变了”喵
     pub fn poll_git(&mut self) -> bool {
+        if !self.settings.git_status {
+            return false;
+        }
         let mut changed = false;
         loop {
             match self.git_rx.try_recv() {
@@ -955,10 +975,11 @@ impl App {
         let Some(path) = self.config_path.clone() else { return };
         let s = &self.settings;
         let mut text = format!(
-            "# 67 · 配置文件\n\n[appearance]\ntheme = {}\nshow_meta = {}\nstarship = {}\ngraphics = \"{}\"\n\n[browse]\nshow_hidden = {}\ndirs_first = {}\nsort = \"{}\"\n\n[actions]\nconfirm_delete = {}\n",
+            "# 67 · 配置文件\n\n[appearance]\ntheme = {}\nshow_meta = {}\nstarship = {}\ngit_status = {}\ngraphics = \"{}\"\n\n[browse]\nshow_hidden = {}\ndirs_first = {}\nsort = \"{}\"\n\n[actions]\nconfirm_delete = {}\n",
             s.theme,
             s.show_meta,
             s.starship,
+            s.git_status,
             s.graphics.label().to_lowercase(),
             s.show_hidden,
             s.dirs_first,
@@ -1095,6 +1116,7 @@ fn load_config() -> SettingsData {
             "confirm_delete" | "confirm" => data.confirm_delete = parse_bool(value),
             "show_meta" | "meta" => data.show_meta = parse_bool(value),
             "starship" | "topbar" => data.starship = parse_bool(value),
+            "git_status" | "git" => data.git_status = parse_bool(value),
             "graphics" | "protocol" => {
                 data.graphics = if value.eq_ignore_ascii_case("chafa") {
                     GraphicsMode::Chafa

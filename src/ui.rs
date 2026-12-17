@@ -367,18 +367,9 @@ fn git_marker(code: &str, theme: Theme) -> (&'static str, Color) {
     }
 }
 
+// 两个窗格之间只留一格呼吸的空隙，不再画那根多余的竖线喵~
 fn draw_gap(f: &mut Frame, area: Rect, theme: Theme) {
     f.render_widget(Block::new().style(Style::new().bg(theme.base)), area);
-    let mid = area.height / 2;
-    let mut lines = Vec::with_capacity(area.height as usize);
-    for row in 0..area.height {
-        if row == mid {
-            lines.push(Line::from(Span::styled("⇅", Style::new().fg(theme.accent))));
-        } else {
-            lines.push(Line::from(Span::styled("┊", Style::new().fg(theme.surface1))));
-        }
-    }
-    f.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.base)), area);
 }
 
 fn draw_footer(

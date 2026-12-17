@@ -55,15 +55,44 @@
 
 ## fish
 
+fish 的函数名不能以数字开头（`function 67` 会直接报错），所以仓库里给了一个叫 `f67` 的小帮手：
+
+[`shell/67.fish`](../shell/67.fish)
+
 ```fish
-function 67
-    set -l file (mktemp -t 67-cwd.XXXXXX)
-    command 67 --cwd-file $file $argv
-    set -l dir (cat $file 2>/dev/null)
-    rm -f $file
-    test -n "$dir"; and cd $dir
+function f67 --description '打开 67 双窗格文件管理器，退出后 cd 到聚焦目录'
+    set -l marker (mktemp -t 67-cwd.XXXXXX)
+    command 67 --cwd-file $marker $argv
+    set -l status_code $status
+    set -l target (cat $marker 2>/dev/null | string collect)
+    rm -f $marker
+    if test -n "$target"; and test -d "$target"
+        cd $target
+    end
+    return $status_code
 end
 ```
+
+安装（任选一种）：
+
+```fish
+# 软链接，跟着仓库一起更新喵~
+ln -sf ~/Daily/projects/67/shell/67.fish ~/.config/fish/functions/f67.fish
+```
+
+```fish
+# 或者直接抄一份
+cp shell/67.fish ~/.config/fish/functions/f67.fish
+```
+
+之后在 fish 里：
+
+```fish
+f67            # 打开左右两个窗格
+f67 ~/Downloads ~/Documents   # 也可以指定起始目录
+```
+
+退出时就会 `cd` 到最后聚焦的目录；如果退出时正在浏览压缩包，则回到压缩包所在的目录。
 
 ## 不想用函数时
 
