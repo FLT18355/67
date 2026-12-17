@@ -1,7 +1,7 @@
 // 信息与压缩的悬浮卡片喵~ 详情要细，压缩要顺手
 use crate::archive::{self, CompressFormat};
 use crate::fsx;
-use crate::state::{ChmodModal, CompressModal, DirSizes, Hit, InfoModal, MultiInfoModal};
+use crate::state::{BatchModal, ChmodModal, CompressModal, DirSizes, Hit, InfoModal, MultiInfoModal};
 use crate::theme::Theme;
 use crate::ui::{centered, dialog_block, fit_path, pretty_path, shadow};
 use ratatui::Frame;
@@ -671,3 +671,146 @@ pub fn draw_convert(
     }
 }
 
+
+/// 批量重命名的小窗口喵~ 上面敲模式，下面实时看新名字
+pub fn draw_batch(
+    f: &mut Frame,
+    dialog: &BatchModal,
+    area: Rect,
+    theme: Theme,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    let width = 84u16.min(area.width.saturating_sub(4)).max(44);
+    // 窗口高度跟着预览条数长，预览少就不摆那么大的空壳喵~
+    let rows = dialog.preview.len() + usize::from(dialog.error.is_some());
+    let wanted = rows.max(1) as u16 + 9;
+    let height = wanted.min(24).min(area.height.saturating_sub(2)).max(10);
+    let rect = centered(area, width, height);
+    shadow(f, rect, area, theme);
+    f.render_widget(Clear, rect);
+    let kind = if dialog.is_dir { "文件夹" } else { "文件" };
+    let title = format!("批量重命名 · {} 个{kind}", dialog.paths.len());
+    let foot = Line::from(" Enter 应用 · Esc 取消 ")
+        .alignment(Alignment::Right)
+        .style(Style::new().fg(theme.overlay));
+    let block = dialog_block(&title, theme, theme.accent).title_bottom(foot);
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    if inner.height < 7 || inner.width < 34 {
+        return;
+    }
+
+    // 输入框：跟其它小窗口一样的光标画法喵~
+    let field = Rect::new(inner.x + 1, inner.y + 1, inner.width.saturating_sub(2), 1);
+    f.render_widget(Block::new().style(Style::new().bg(theme.surface0)), field);
+    let before: String = dialog.chars[..dialog.cursor.min(dialog.chars.len())].iter().collect();
+    let at = dialog.chars.get(dialog.cursor).copied();
+    let after: String = dialog.chars[(dialog.cursor + usize::from(at.is_some())).min(dialog.chars.len())..]
+        .iter()
+        .collect();
+    let mut spans = vec![
+        Span::styled("  \u{f044}  ", Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(before, Style::new().fg(theme.text)),
+    ];
+    match at {
+        Some(ch) => spans.push(Span::styled(ch.to_string(), Style::new().bg(theme.accent).fg(theme.base))),
+        None => {
+            spans.push(Span::styled(" ", Style::new().bg(theme.accent).fg(theme.base)));
+            if dialog.chars.is_empty() {
+                spans.push(Span::styled(
+                    "  写个模式吧，比如 {n} 或 {20}",
+                    Style::new().fg(theme.overlay),
+                ));
+            }
+        }
+    }
+    spans.push(Span::styled(after, Style::new().fg(theme.text)));
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::new().bg(theme.surface0)),
+        field,
+    );
+
+    // 一句小抄：能用的小指令都摆出来喵~
+    let tip_y = field.bottom();
+    if tip_y < inner.bottom() {
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("  {n}", Style::new().fg(theme.accent2)),
+                Span::styled(" 序号 ", Style::new().fg(theme.overlay)),
+                Span::styled("{20}", Style::new().fg(theme.accent2)),
+                Span::styled(" 补零到两位 ", Style::new().fg(theme.overlay)),
+                Span::styled("{200:5}", Style::new().fg(theme.accent2)),
+                Span::styled(" 从 5 开始 ", Style::new().fg(theme.overlay)),
+                Span::styled("{name}", Style::new().fg(theme.accent2)),
+                Span::styled(" 原名 ", Style::new().fg(theme.overlay)),
+                Span::styled("{ext}", Style::new().fg(theme.accent2)),
+                Span::styled(" 后缀 ", Style::new().fg(theme.overlay)),
+                Span::styled("{count}", Style::new().fg(theme.accent2)),
+                Span::styled(" 总数 ", Style::new().fg(theme.overlay)),
+            ]))
+            .style(Style::new().bg(theme.base)),
+            Rect::new(inner.x, tip_y, inner.width, 1),
+        );
+    }
+
+    let divider_y = tip_y + 1;
+    if divider_y < inner.bottom() {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                "─".repeat(inner.width.saturating_sub(2) as usize),
+                Style::new().fg(theme.surface1),
+            ))
+            .style(Style::new().bg(theme.base)),
+            Rect::new(inner.x + 1, divider_y, inner.width.saturating_sub(2), 1),
+        );
+    }
+
+    let list_y = divider_y + 1;
+    let list_height = inner.bottom().saturating_sub(list_y) as usize;
+    if list_height == 0 {
+        return;
+    }
+    let mut lines: Vec<Line> = Vec::with_capacity(list_height);
+    if let Some(err) = &dialog.error {
+        lines.push(Line::from(vec![
+            Span::styled("  \u{f071}  ", Style::new().fg(theme.red)),
+            Span::styled(err.clone(), Style::new().fg(theme.red)),
+        ]));
+    }
+    for (old, new) in dialog.preview.iter().take(list_height.saturating_sub(lines.len())) {
+        let changed = old != new;
+        let color = if changed { theme.green } else { theme.overlay };
+        let arrow = if changed { "\u{f061}" } else { "\u{f061}" };
+        lines.push(Line::from(vec![
+            Span::styled("  ", Style::new()),
+            Span::styled(fit_path(old, inner.width / 2 - 3), Style::new().fg(theme.subtext)),
+            Span::styled(format!(" {arrow} "), Style::new().fg(theme.surface2)),
+            Span::styled(fit_path(new, inner.width / 2 - 3), Style::new().fg(color).add_modifier(Modifier::BOLD)),
+        ]));
+    }
+    f.render_widget(
+        Paragraph::new(lines).style(Style::new().bg(theme.base)),
+        Rect::new(inner.x, list_y, inner.width, list_height as u16),
+    );
+
+    // 鼠标党的小按钮喵~
+    let button_y = inner.bottom().saturating_sub(1);
+    if button_y > list_y && inner.height > 4 {
+        let ok = Rect::new(inner.right().saturating_sub(16), button_y, 9, 1);
+        let cancel = Rect::new(inner.right().saturating_sub(6), button_y, 5, 1);
+        f.render_widget(
+            Paragraph::new(" 应用 ")
+                .alignment(Alignment::Center)
+                .style(Style::new().bg(theme.green).fg(theme.base).add_modifier(Modifier::BOLD)),
+            ok,
+        );
+        f.render_widget(
+            Paragraph::new(" 取消 ")
+                .alignment(Alignment::Center)
+                .style(Style::new().bg(theme.surface1).fg(theme.subtext)),
+            cancel,
+        );
+        hits.push((ok, Hit::BatchApply));
+        hits.push((cancel, Hit::BatchCancel));
+    }
+}

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "v0.0.0-a3";
+pub const VERSION: &str = "v0.0.0-a4";
 pub const BRAND: &str = "67";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -291,6 +291,7 @@ pub enum MenuAction {
     SystemOpen,
     Detail,
     Rename,
+    BatchRename,
     Copy,
     Move,
     Delete,
@@ -300,7 +301,6 @@ pub enum MenuAction {
     ExtractOther,
     Compress,
     Convert,
-    Parent,
     Bookmarks,
     BookmarkAdd,
     Chmod,
@@ -318,13 +318,13 @@ impl MenuAction {
             Self::Copy => "复制到对面",
             Self::Move => "移动到对面",
             Self::Rename => "重命名",
+            Self::BatchRename => "批量重命名…",
             Self::Delete => "删除",
             Self::New => "新建文件 / 文件夹",
             Self::ExtractHere => "解压到当前",
             Self::ExtractOther => "解压到对面",
             Self::Compress => "压缩…",
             Self::Convert => "转音频格式…",
-            Self::Parent => "上级目录",
             Self::Bookmarks => "书签",
             Self::BookmarkAdd => "收藏当前目录",
             Self::Chmod => "权限编辑",
@@ -343,13 +343,13 @@ impl MenuAction {
             Self::Copy => "c",
             Self::Move => "m",
             Self::Rename => "r",
+            Self::BatchRename => "R",
             Self::Delete => "d",
             Self::New => "n",
             Self::ExtractHere => "e",
             Self::ExtractOther => "E",
             Self::Compress => "z",
             Self::Convert => "A",
-            Self::Parent => "h",
             Self::Bookmarks => "b",
             Self::BookmarkAdd => "B",
             Self::Chmod => "p",
@@ -368,13 +368,13 @@ impl MenuAction {
             Self::Copy => "\u{f0c5}",
             Self::Move => "\u{f0b6}",
             Self::Rename => "\u{f040}",
+            Self::BatchRename => "\u{f0c5}",
             Self::Delete => "\u{f1f8}",
             Self::New => "\u{f067}",
             Self::ExtractHere => "\u{f1c6}",
             Self::ExtractOther => "\u{f410}",
             Self::Compress => "\u{f410}",
             Self::Convert => "\u{f001}",
-            Self::Parent => "\u{f062}",
             Self::Bookmarks => "\u{f02e}",
             Self::BookmarkAdd => "\u{f02e}",
             Self::Chmod => "\u{f023}",

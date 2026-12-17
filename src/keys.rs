@@ -23,6 +23,7 @@ impl App {
             Modal::Bookmarks(_) => 11,
             Modal::Chmod(_) => 12,
             Modal::Convert(_) => 13,
+            Modal::Batch(_) => 14,
         };
         match mode {
             0 => self.key_main(key),
@@ -38,7 +39,8 @@ impl App {
             10 => self.key_multi_info(key),
             11 => self.key_bookmarks(key),
             12 => self.key_chmod(key),
-            _ => self.key_convert(key),
+            13 => self.key_convert(key),
+            _ => self.key_batch(key),
         }
     }
 
@@ -73,6 +75,8 @@ impl App {
             KeyCode::Char('t') if !ctrl => self.open_create(false),
             KeyCode::Char('i') if !ctrl => self.open_info(),
             KeyCode::Char('r') if !ctrl => self.rename_input(),
+            // 大写 R 是一整排一起改名喵~
+            KeyCode::Char('R') => self.open_batch(),
             KeyCode::Char('d') if !ctrl => self.delete_request(),
             KeyCode::Char('x') if !ctrl => self.system_open(),
             KeyCode::Char('e') if !ctrl => self.extract_selected(false),
@@ -405,6 +409,44 @@ impl App {
             KeyCode::Down => chmod.cursor = (chmod.cursor + 3).min(8),
             KeyCode::Char(' ') => self.chmod_toggle(),
             KeyCode::Char('r') => self.chmod_toggle_recursive(),
+            _ => {}
+        }
+    }
+
+    // 批量重命名小窗口的耳朵喵~ 边写边看预览
+    fn key_batch(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Modal::Batch(dialog) = &mut self.modal else { return };
+        match key.code {
+            KeyCode::Esc => self.modal = Modal::None,
+            KeyCode::Enter => self.batch_apply(),
+            KeyCode::Backspace => {
+                if dialog.cursor > 0 {
+                    dialog.chars.remove(dialog.cursor - 1);
+                    dialog.cursor -= 1;
+                }
+                self.batch_refresh();
+            }
+            KeyCode::Delete => {
+                if dialog.cursor < dialog.chars.len() {
+                    dialog.chars.remove(dialog.cursor);
+                }
+                self.batch_refresh();
+            }
+            KeyCode::Left => dialog.cursor = dialog.cursor.saturating_sub(1),
+            KeyCode::Right => dialog.cursor = (dialog.cursor + 1).min(dialog.chars.len()),
+            KeyCode::Home => dialog.cursor = 0,
+            KeyCode::End => dialog.cursor = dialog.chars.len(),
+            KeyCode::Char('u') if ctrl => {
+                dialog.chars.clear();
+                dialog.cursor = 0;
+                self.batch_refresh();
+            }
+            KeyCode::Char(ch) if !ctrl => {
+                dialog.chars.insert(dialog.cursor, ch);
+                dialog.cursor += 1;
+                self.batch_refresh();
+            }
             _ => {}
         }
     }

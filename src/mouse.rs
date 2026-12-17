@@ -20,6 +20,7 @@ impl App {
                         | Modal::Search(_)
                         | Modal::MultiInfo(_)
                         | Modal::Bookmarks(_)
+                        | Modal::Batch(_)
                 ) {
                     self.modal = Modal::None;
                 } else if matches!(self.modal, Modal::None) {
@@ -126,6 +127,8 @@ impl App {
             Hit::Conflict(index) => self.conflict_apply(index),
             Hit::Confirm(yes) => self.delete_apply(yes),
             Hit::CreateMode(dir) => self.set_create_mode(dir),
+            Hit::BatchApply => self.batch_apply(),
+            Hit::BatchCancel => self.modal = Modal::None,
             Hit::CompressFormat(index) => {
                 let all = crate::archive::CompressFormat::ALL;
                 if let Modal::Compress(dialog) = &mut self.modal {

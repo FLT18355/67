@@ -44,6 +44,7 @@ pub fn draw_modal(f: &mut Frame, app: &mut App, area: Rect, theme: Theme) {
             draw_bookmarks(f, bookmarks, &app.settings.bookmarks, area, theme, &mut app.hits)
         }
         Modal::Chmod(chmod) => popups::draw_chmod(f, chmod, area, theme, &mut app.hits),
+        Modal::Batch(dialog) => popups::draw_batch(f, dialog, area, theme, &mut app.hits),
         Modal::Convert(dialog) => popups::draw_convert(f, dialog, area, theme, &mut app.hits),
         Modal::Help { scroll } => draw_help(f, *scroll, area, theme),
     }
@@ -226,17 +227,16 @@ fn action_color(action: MenuAction, theme: Theme) -> Color {
         MenuAction::SystemOpen => theme.blue,
         MenuAction::Detail => theme.teal,
         MenuAction::Copy | MenuAction::Move => theme.blue,
-        MenuAction::Rename => theme.yellow,
+        MenuAction::Rename | MenuAction::BatchRename => theme.yellow,
         MenuAction::Delete | MenuAction::Quit => theme.red,
         MenuAction::ExtractHere | MenuAction::ExtractOther | MenuAction::Compress => theme.peach,
         MenuAction::Convert => theme.teal,
-        MenuAction::Parent => theme.accent2,
         MenuAction::SelectAll => theme.accent,
         MenuAction::Settings => theme.accent2,
     }
 }
 
-const HELP: [(&str, &str); 28] = [
+const HELP: [(&str, &str); 29] = [
     ("↑↓ / jk", "上下浏览"),
     ("Enter / l", "编辑文件、进入文件夹 / 压缩包"),
     ("v", "全屏看图（图片文件）"),
@@ -253,6 +253,7 @@ const HELP: [(&str, &str); 28] = [
     ("n / t", "批量新建文件夹 / 文件"),
     ("i", "详细信息（文件夹会递归数大小）/ 多选汇总"),
     ("r", "重命名"),
+    ("R", "批量重命名（{n} / {20} / {name} / {ext}）"),
     ("p", "编辑权限（rwx 权限位）"),
     ("d", "删除"),
     ("x", "交给系统程序打开"),

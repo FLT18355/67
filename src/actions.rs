@@ -39,10 +39,10 @@ impl App {
             MenuEntry { action: MenuAction::Chmod, enabled: has && !in_archive },
             MenuEntry { action: MenuAction::ExtractOther, enabled: has_archive },
             MenuEntry { action: MenuAction::Rename, enabled: single },
+            MenuEntry { action: MenuAction::BatchRename, enabled: count >= 1 },
             MenuEntry { action: MenuAction::Compress, enabled: has },
             MenuEntry { action: MenuAction::Convert, enabled: has_audio && !in_archive },
             MenuEntry { action: MenuAction::Copy, enabled: has },
-            MenuEntry { action: MenuAction::Parent, enabled: true },
             MenuEntry { action: MenuAction::Bookmarks, enabled: true },
             MenuEntry { action: MenuAction::BookmarkAdd, enabled: true },
             MenuEntry { action: MenuAction::Move, enabled: has },
@@ -130,13 +130,13 @@ impl App {
             MenuAction::Copy => self.start_transfer(TransferOp::Copy),
             MenuAction::Move => self.start_transfer(TransferOp::Move),
             MenuAction::Rename => self.rename_input(),
+            MenuAction::BatchRename => self.open_batch(),
             MenuAction::Delete => self.delete_request(),
             MenuAction::New => self.open_create(true),
             MenuAction::ExtractHere => self.extract_selected(false),
             MenuAction::ExtractOther => self.extract_selected(true),
             MenuAction::Compress => self.open_compress(),
             MenuAction::Convert => self.open_convert(),
-            MenuAction::Parent => self.go_parent(),
             MenuAction::Bookmarks => self.open_bookmarks(),
             MenuAction::BookmarkAdd => self.bookmark_add(),
             MenuAction::Chmod => self.open_chmod(),
@@ -696,6 +696,88 @@ impl App {
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         self.modal = Modal::Input(Input::new(InputKind::Rename(path), &name));
+    }
+
+    /// 批量重命名喵~ 文件归文件、文件夹归文件夹，混在一起就不干
+    pub fn open_batch(&mut self) {
+        let paths = self.targets();
+        if paths.is_empty() {
+            self.set_err("没有选中任何东西喵");
+            return;
+        }
+        // 文件和文件夹不能混着改，不然 {ext} 该给谁用都说不清啦喵~
+        let dirs = paths.iter().filter(|path| fsx::is_real_dir(path)).count();
+        if dirs != 0 && dirs != paths.len() {
+            self.set_err("文件和文件夹不能混着批量改名喵，分开来弄吧");
+            return;
+        }
+        let is_dir = dirs == paths.len();
+        let pattern = if paths.len() == 1 { "{name}" } else { "{n}" };
+        let chars: Vec<char> = pattern.chars().collect();
+        let cursor = chars.len();
+        self.modal = Modal::Batch(BatchModal {
+            paths,
+            is_dir,
+            chars,
+            cursor,
+            preview: Vec::new(),
+            error: None,
+        });
+        self.batch_refresh();
+    }
+
+    /// 模式一改就重算预览，顺手把撞名的问题提前说出来喵~
+    pub fn batch_refresh(&mut self) {
+        let Modal::Batch(dialog) = &mut self.modal else { return };
+        let pattern: String = dialog.chars.iter().collect();
+        match crate::batch::plan(&dialog.paths, &pattern) {
+            Ok(preview) => {
+                dialog.preview = preview;
+                dialog.error = None;
+            }
+            Err(err) => {
+                dialog.preview.clear();
+                dialog.error = Some(err);
+            }
+        }
+    }
+
+    pub fn batch_apply(&mut self) {
+        let Modal::Batch(dialog) = &self.modal else { return };
+        let Some(error) = dialog.error.clone() else {
+            let preview = dialog.preview.clone();
+            let paths = dialog.paths.clone();
+            self.modal = Modal::None;
+            self.batch_rename(&paths, &preview);
+            return;
+        };
+        self.set_err(error);
+    }
+
+    fn batch_rename(&mut self, paths: &[PathBuf], preview: &[(String, String)]) {
+        let mut ok = 0usize;
+        let mut failed: Vec<String> = Vec::new();
+        for (path, (old, new)) in paths.iter().zip(preview) {
+            if old == new {
+                continue;
+            }
+            let Some(parent) = path.parent() else { continue };
+            let target = parent.join(new);
+            if fsx::lexists(&target) {
+                failed.push(format!("{old}：{new} 已经存在"));
+                continue;
+            }
+            match std::fs::rename(path, &target) {
+                Ok(()) => ok += 1,
+                Err(err) => failed.push(format!("{old}：{err}")),
+            }
+        }
+        self.reload_all();
+        if failed.is_empty() {
+            self.set_ok(format!("{ok} 个名字换好啦喵~"));
+        } else {
+            self.set_err(format!("{ok} 个改好了，{} 个没成：{}", failed.len(), failed.join("；")));
+        }
     }
 
     pub fn delete_request(&mut self) {
