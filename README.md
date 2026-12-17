@@ -130,7 +130,7 @@ cargo install --path .
 | `A` | 转音频格式（ffmpeg） |
 | `F2` / `,` | 打开全屏设置 |
 | `F5` / `Ctrl+r` | 刷新 |
-| `F1` / `?` | 查看帮助 |
+| `F1` / `?` | 全屏帮助页（七个分类，`↑↓`/`Tab` 换类） |
 | `Esc` | 清空选择或关闭弹窗 |
 | `q` / `Ctrl+c` | 退出 |
 
@@ -248,7 +248,7 @@ cargo build --release
 项目主要模块：
 
 - `src/ui.rs`：主界面、窗格与列表渲染
-- `src/overlays.rs`：操作菜单与帮助
+- `src/overlays.rs`：操作菜单与全屏分类帮助页
 - `src/dialogs.rs`：确认、冲突与输入对话框
 - `src/popups.rs`：文件详情与压缩弹窗
 - `src/settings_view.rs`：全屏双栏设置

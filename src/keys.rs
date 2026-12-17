@@ -15,7 +15,7 @@ impl App {
             Modal::Confirm(_) => 3,
             Modal::Conflict(_) => 4,
             Modal::Input(_) => 5,
-            Modal::Help { .. } => 6,
+            Modal::Help(_) => 6,
             Modal::Info(_) => 7,
             Modal::Compress(_) => 8,
             Modal::Search(_) => 9,
@@ -85,7 +85,7 @@ impl App {
             // A 是按小音符的键喵~
             KeyCode::Char('A') => self.open_convert(),
             KeyCode::F(2) | KeyCode::Char(',') => self.open_settings(),
-            KeyCode::F(1) | KeyCode::Char('?') => self.modal = Modal::Help { scroll: 0 },
+            KeyCode::F(1) | KeyCode::Char('?') => self.modal = Modal::Help(HelpModal::default()),
             KeyCode::F(5) => {
                 self.reload_all();
                 self.set_ok("刷新好啦喵~");
@@ -451,14 +451,28 @@ impl App {
         }
     }
 
+    // 全屏帮助页的小耳朵喵~ 上下换分类，Tab 也换，左右顺便翻
     fn key_help(&mut self, key: KeyEvent) {
-        let Modal::Help { scroll } = &mut self.modal else { return };
+        let Modal::Help(help) = &mut self.modal else { return };
+        let total = HELP_CATEGORIES;
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::F(1) => self.modal = Modal::None,
-            KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
-            KeyCode::PageUp => *scroll = scroll.saturating_sub(6),
-            KeyCode::PageDown => *scroll = scroll.saturating_add(6),
+            KeyCode::Up | KeyCode::Char('k') => {
+                help.category = (help.category + total - 1) % total;
+                help.scroll = 0;
+            }
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                help.category = (help.category + 1) % total;
+                help.scroll = 0;
+            }
+            KeyCode::BackTab => {
+                help.category = (help.category + total - 1) % total;
+                help.scroll = 0;
+            }
+            KeyCode::Home | KeyCode::Char('g') => help.category = 0,
+            KeyCode::End | KeyCode::Char('G') => help.category = total - 1,
+            KeyCode::PageUp => help.scroll = help.scroll.saturating_sub(4),
+            KeyCode::PageDown => help.scroll = help.scroll.saturating_add(4),
             _ => {}
         }
     }

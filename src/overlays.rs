@@ -1,4 +1,4 @@
-// 悬浮卡片喵~ 居中的双列操作菜单和帮助小抄
+// 悬浮卡片喵~ 居中的双列操作菜单，外加整屏接管的分类帮助页
 use crate::dialogs;
 use crate::fsx;
 use crate::popups;
@@ -6,7 +6,7 @@ use crate::state::*;
 use crate::theme::Theme;
 use crate::ui::{centered, dialog_block, fit_path, pretty_path, shadow};
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
@@ -15,7 +15,7 @@ pub use crate::settings_view::draw_settings;
 
 pub fn draw_modal(f: &mut Frame, app: &mut App, area: Rect, theme: Theme) {
     match &app.modal {
-        Modal::None | Modal::Settings(_) => {}
+        Modal::None | Modal::Settings(_) | Modal::Help(_) => {}
         Modal::Menu(menu) => {
             let pane = &app.panes[app.active];
             let targets = pane.selected_paths();
@@ -46,7 +46,6 @@ pub fn draw_modal(f: &mut Frame, app: &mut App, area: Rect, theme: Theme) {
         Modal::Chmod(chmod) => popups::draw_chmod(f, chmod, area, theme, &mut app.hits),
         Modal::Batch(dialog) => popups::draw_batch(f, dialog, area, theme, &mut app.hits),
         Modal::Convert(dialog) => popups::draw_convert(f, dialog, area, theme, &mut app.hits),
-        Modal::Help { scroll } => draw_help(f, *scroll, area, theme),
     }
 }
 
@@ -236,63 +235,354 @@ fn action_color(action: MenuAction, theme: Theme) -> Color {
     }
 }
 
-const HELP: [(&str, &str); 29] = [
-    ("↑↓ / jk", "上下浏览"),
-    ("Enter / l", "编辑文件、进入文件夹 / 压缩包"),
-    ("v", "全屏看图（图片文件）"),
-    ("b / B", "书签（Ctrl+t 改分类）/ 收藏"),
-    ("/", "搜索当前目录 / 递归搜索"),
-    ("搜索中 Tab", "切换当前目录 / 递归范围"),
-    ("Backspace / h", "回到上级目录 / 离开压缩包"),
-    ("Tab / ← →", "切换左右窗格"),
-    ("Space", "选中并向下移动"),
-    ("a", "全选 / 全不选"),
-    ("s", "切换排序（名称 / 大小 / 时间）"),
-    ("y", "复制选中项路径"),
-    ("m / 右键", "居中操作菜单"),
-    ("n / t", "批量新建文件夹 / 文件"),
-    ("i", "详细信息（文件夹会递归数大小）/ 多选汇总"),
-    ("r", "重命名"),
-    ("R", "批量重命名（{n} / {20} / {name} / {ext}）"),
-    ("p", "编辑权限（rwx 权限位）"),
-    ("d", "删除"),
-    ("x", "交给系统程序打开"),
-    ("e / E", "解压到当前 / 对面窗格"),
-    ("z", "打开压缩设置（多格式）"),
-    ("A", "转音频格式（ffmpeg）"),
-    ("F2 / ,", "全屏双栏设置"),
-    ("F5 / Ctrl+r", "刷新"),
-    ("Esc", "清空选择 / 关闭弹窗"),
-    ("q / Ctrl+c", "退出 67"),
-    ("鼠标 / 触屏", "单击选择，双击打开"),
-    ("滚轮", "上下浏览窗格"),
+// 帮助页的七个分类喵~ 一页一类，不挤在一起
+struct HelpGroup {
+    icon: &'static str,
+    name: &'static str,
+    sub: &'static str,
+    color: u8,
+    items: &'static [(&'static str, &'static str)],
+}
+
+const HELP_GROUPS: [HelpGroup; HELP_CATEGORIES] = [
+    HelpGroup {
+        icon: "\u{f0af}",
+        name: "浏览导航",
+        sub: "移动光标、进出目录",
+        color: 1,
+        items: &[
+            ("↑↓ / jk", "上下一行"),
+            ("PageUp / PageDown", "快速翻页"),
+            ("Home / End", "直达首项 / 末项"),
+            ("Enter / l", "打开文件、进入文件夹或压缩包"),
+            ("Backspace / h", "回到上级目录、离开压缩包"),
+            ("Tab / ← →", "切换左右窗格"),
+        ],
+    },
+    HelpGroup {
+        icon: "\u{f0c8}",
+        name: "选择标记",
+        sub: "选中、排序与复制",
+        color: 2,
+        items: &[
+            ("Space", "选中当前项并向下移动"),
+            ("a", "全选 / 取消全选"),
+            ("s", "轮换排序（名称 / 大小 / 时间）"),
+            ("y", "把选中项路径复制到剪贴板"),
+        ],
+    },
+    HelpGroup {
+        icon: "\u{f0c5}",
+        name: "文件操作",
+        sub: "改名、删除与查看",
+        color: 3,
+        items: &[
+            ("m / 右键", "居中操作菜单（20 个按钮一屏）"),
+            ("n / t", "批量新建文件夹 / 文件"),
+            ("r", "重命名"),
+            ("R", "批量重命名（{} 模式，可实时预览）"),
+            ("d", "删除（设置里能关掉确认）"),
+            ("i", "详细信息，文件夹会递归数大小"),
+            ("p", "编辑权限位（rwx，可递归）"),
+            ("x", "交给系统程序打开"),
+        ],
+    },
+    HelpGroup {
+        icon: "\u{f410}",
+        name: "压缩媒体",
+        sub: "解压、压缩与看图",
+        color: 4,
+        items: &[
+            ("e / E", "解压到当前窗格 / 对面窗格"),
+            ("z", "打开压缩设置（tar / zip / 7z）"),
+            ("A", "转音频格式（需要 ffmpeg）"),
+            ("v", "全屏看图（Kitty / Chafa）"),
+            ("Enter", "进入压缩包内部浏览"),
+        ],
+    },
+    HelpGroup {
+        icon: "\u{f002}",
+        name: "搜索书签",
+        sub: "找东西与收藏",
+        color: 5,
+        items: &[
+            ("/", "按名称搜索，默认只搜当前目录"),
+            ("搜索中 Tab", "切换当前目录 / 递归搜索范围"),
+            ("b", "打开书签浮窗"),
+            ("B", "把当前目录或选中项收藏"),
+            ("书签里 Ctrl+t", "改分类"),
+            ("书签里 Ctrl+d", "删除书签"),
+        ],
+    },
+    HelpGroup {
+        icon: "\u{f013}",
+        name: "界面退出",
+        sub: "设置、刷新与离开",
+        color: 6,
+        items: &[
+            ("F2 / ,", "全屏双栏设置"),
+            ("F5 / Ctrl+r", "刷新两个窗格"),
+            ("F1 / ?", "打开本帮助页"),
+            ("Esc", "清空选择 / 关闭弹窗"),
+            ("q / Ctrl+c", "退出 67"),
+        ],
+    },
+    HelpGroup {
+        icon: "\u{f245}",
+        name: "鼠标触屏",
+        sub: "点按与滚轮",
+        color: 7,
+        items: &[
+            ("单击", "选中那一项"),
+            ("双击", "直接打开"),
+            ("右键", "打开操作菜单"),
+            ("滚轮", "上下浏览窗格"),
+            ("点分类", "跳到对应的帮助页"),
+        ],
+    },
 ];
 
-fn draw_help(f: &mut Frame, scroll: u16, area: Rect, theme: Theme) {
-    let width = 64u16.min(area.width.saturating_sub(4)).max(24);
-    let height = (HELP.len() as u16 + 4).min(area.height.saturating_sub(2)).max(5);
-    let rect = centered(area, width, height);
-    shadow(f, rect, area, theme);
-    f.render_widget(Clear, rect);
-    let foot = Line::from(" ↑↓ 滚动 · Esc 关闭 ")
-        .alignment(Alignment::Right)
-        .style(Style::new().fg(theme.overlay));
-    let block = dialog_block("帮助 · 小抄", theme, theme.accent).title_bottom(foot);
-    let inner = block.inner(rect);
-    f.render_widget(block, rect);
-    if inner.height == 0 {
+/// 七个分类各配一种颜色，翻起来有点小花样喵~
+fn help_color(theme: Theme, slot: u8) -> Color {
+    match slot % 7 {
+        0 => theme.accent,
+        1 => theme.accent2,
+        2 => theme.yellow,
+        3 => theme.green,
+        4 => theme.teal,
+        5 => theme.blue,
+        _ => theme.peach,
+    }
+}
+
+pub fn draw_help(f: &mut Frame, help: HelpModal, area: Rect, theme: Theme, hits: &mut Vec<(Rect, Hit)>) {
+    // 全屏铺底，跟设置页一个气质喵~
+    f.render_widget(Block::new().style(Style::new().bg(theme.base).fg(theme.text)), area);
+    let parts = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(6),
+        Constraint::Length(1),
+    ])
+    .split(area);
+    draw_help_top(f, parts[0], theme);
+    draw_help_bottom(f, parts[2], theme);
+
+    let outer = Rect::new(
+        parts[1].x + 2,
+        parts[1].y,
+        parts[1].width.saturating_sub(4),
+        parts[1].height,
+    );
+    if outer.width < 44 || outer.height < 8 {
         return;
     }
-    let visible = inner.height as usize;
-    let start = (scroll as usize).min(HELP.len().saturating_sub(visible));
-    let mut lines = Vec::with_capacity(visible);
-    for (key, desc) in HELP.iter().skip(start).take(visible) {
-        lines.push(Line::from(vec![
-            Span::styled(format!("  {key:<14}"), Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
-            Span::styled(*desc, Style::new().fg(theme.text)),
+    let sidebar = 24u16.min(outer.width / 3).max(18);
+    let cols = Layout::horizontal([
+        Constraint::Length(sidebar),
+        Constraint::Length(1),
+        Constraint::Min(24),
+    ])
+    .split(outer);
+    draw_help_sidebar(f, cols[0], help, theme, hits);
+    draw_help_body(f, cols[2], help, theme);
+}
+
+fn draw_help_top(f: &mut Frame, area: Rect, theme: Theme) {
+    let line = Line::from(vec![
+        Span::raw(" "),
+        Span::styled("\u{f059} ", Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(BRAND, Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(" 帮助 · 小抄", Style::new().fg(theme.text).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("  v{}", VERSION.trim_start_matches('v')), Style::new().fg(theme.overlay)),
+    ]);
+    f.render_widget(Paragraph::new(line).style(Style::new().bg(theme.mantle)), area);
+    let right = Line::from(vec![
+        Span::styled("F1 / ? ", Style::new().fg(theme.surface2)),
+        Span::styled("返回  ", Style::new().fg(theme.overlay)),
+    ])
+    .alignment(Alignment::Right);
+    f.render_widget(Paragraph::new(right).style(Style::new().bg(theme.mantle)), area);
+}
+
+fn draw_help_bottom(f: &mut Frame, area: Rect, theme: Theme) {
+    let line = Line::from(vec![
+        Span::raw(" "),
+        Span::styled("↑↓ / Tab ", Style::new().fg(theme.accent2)),
+        Span::styled("换分类   ", Style::new().fg(theme.overlay)),
+        Span::styled("PgUp / PgDn ", Style::new().fg(theme.accent2)),
+        Span::styled("滚动   ", Style::new().fg(theme.overlay)),
+        Span::styled("Esc ", Style::new().fg(theme.accent2)),
+        Span::styled("关闭", Style::new().fg(theme.overlay)),
+    ])
+    .alignment(Alignment::Center);
+    f.render_widget(Paragraph::new(line).style(Style::new().bg(theme.mantle)), area);
+}
+
+fn draw_help_sidebar(
+    f: &mut Frame,
+    area: Rect,
+    help: HelpModal,
+    theme: Theme,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme.surface1))
+        .style(Style::new().bg(theme.mantle))
+        .title_top(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("\u{f0ca} ", Style::new().fg(theme.accent)),
+            Span::styled("分类", Style::new().fg(theme.text).add_modifier(Modifier::BOLD)),
+            Span::raw(" "),
         ]));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if inner.height < 2 {
+        return;
     }
-    f.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.base)), inner);
+
+    for (index, group) in HELP_GROUPS.iter().enumerate() {
+        let y = inner.y + index as u16 * 2;
+        if y + 2 > inner.bottom() {
+            break;
+        }
+        let rect = Rect::new(inner.x, y, inner.width, 2);
+        let selected = index == help.category;
+        let bg = if selected { theme.surface0 } else { theme.mantle };
+        let tint = help_color(theme, group.color);
+        f.render_widget(Block::new().style(Style::new().bg(bg)), rect);
+        let bar = if selected { "\u{258c}" } else { " " };
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(format!(" {bar}"), Style::new().fg(tint)),
+                Span::styled(
+                    format!("{}  ", group.icon),
+                    Style::new().fg(if selected { tint } else { theme.overlay }),
+                ),
+                Span::styled(
+                    group.name,
+                    if selected {
+                        Style::new().fg(tint).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::new().fg(theme.text)
+                    },
+                ),
+            ]))
+            .style(Style::new().bg(bg)),
+            Rect::new(rect.x, rect.y, rect.width, 1),
+        );
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                format!("    {}", group.sub),
+                Style::new().fg(if selected { theme.subtext } else { theme.overlay }),
+            ))
+            .style(Style::new().bg(bg)),
+            Rect::new(rect.x, rect.y + 1, rect.width, 1),
+        );
+        hits.push((rect, Hit::HelpCategory(index)));
+    }
+}
+
+fn draw_help_body(f: &mut Frame, area: Rect, help: HelpModal, theme: Theme) {
+    let index = help.category.min(HELP_GROUPS.len() - 1);
+    let group = &HELP_GROUPS[index];
+    let tint = help_color(theme, group.color);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme.surface1))
+        .style(Style::new().bg(theme.base))
+        .title_top(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(format!("{} ", group.icon), Style::new().fg(tint)),
+            Span::styled(group.name, Style::new().fg(theme.text).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("  {} 条", group.items.len()), Style::new().fg(theme.overlay)),
+            Span::raw(" "),
+        ]))
+        .title_bottom(
+            Line::from(format!(" 第 {} / {} 类 ", index + 1, HELP_GROUPS.len()))
+                .alignment(Alignment::Right)
+                .style(Style::new().fg(theme.overlay)),
+        );
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if inner.height < 6 || inner.width < 30 {
+        return;
+    }
+
+    // 小抄做成卡片喵~ 宽就两列、窄就一列，别把字挤扁
+    const CARD_H: u16 = 2;
+    const GAP: u16 = 2;
+    let pad = 2u16;
+    let usable = inner.width.saturating_sub(pad * 2);
+    let cols = if (usable.saturating_sub(GAP)) / 2 >= 34 { 2usize } else { 1 };
+    let card_w = (usable.saturating_sub(GAP * (cols as u16 - 1))) / cols as u16;
+    if card_w < 14 {
+        return;
+    }
+    let rows = group.items.len().div_ceil(cols);
+    let head = if inner.height >= 8 { 4u16 } else { 0u16 };
+    let grid_h = rows as u16 * (CARD_H + GAP);
+    let total = head + grid_h;
+    // 装得下就居中，装不下就顶格摆，省得内容跑出边框喵~
+    let top = if total < inner.height {
+        inner.y + (inner.height - total) / 2
+    } else {
+        inner.y
+    };
+
+    if head > 0 {
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw(" "),
+                Span::styled("\u{f02d} ", Style::new().fg(tint)),
+                Span::styled(group.sub, Style::new().fg(theme.subtext)),
+            ]))
+            .style(Style::new().bg(theme.base)),
+            Rect::new(inner.x, top, inner.width, 1),
+        );
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                format!(" {}", "─".repeat(inner.width.saturating_sub(2) as usize)),
+                Style::new().fg(theme.surface0),
+            ))
+            .style(Style::new().bg(theme.base)),
+            Rect::new(inner.x, top + 1, inner.width, 1),
+        );
+    }
+
+    let grid_y = top + head;
+    let scroll_rows = (help.scroll as usize / cols).min(rows.saturating_sub(1));
+    for (slot, (key, desc)) in group.items.iter().enumerate().skip(scroll_rows * cols) {
+        let col = slot % cols;
+        let row = slot / cols - scroll_rows;
+        let y = grid_y + row as u16 * (CARD_H + GAP);
+        if y + CARD_H > inner.bottom() {
+            break;
+        }
+        let x = inner.x + pad + col as u16 * (card_w + GAP);
+        let card = Rect::new(x, y, card_w, CARD_H);
+        f.render_widget(Block::new().style(Style::new().bg(theme.surface0)), card);
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(" ", Style::new()),
+                Span::styled("\u{f0da} ", Style::new().fg(tint)),
+                Span::styled(
+                    *key,
+                    Style::new().fg(theme.text).add_modifier(Modifier::BOLD),
+                ),
+            ]))
+            .style(Style::new().bg(theme.surface0)),
+            Rect::new(card.x, card.y, card.width, 1),
+        );
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                format!("    {}", desc),
+                Style::new().fg(theme.subtext),
+            ))
+            .style(Style::new().bg(theme.surface0)),
+            Rect::new(card.x, card.y + 1, card.width, 1),
+        );
+    }
 }
 
 fn draw_search(

@@ -26,6 +26,7 @@ pub enum Hit {
     Row(usize, usize),
     MenuItem(usize),
     SettingsCategory(usize),
+    HelpCategory(usize),
     SettingsRow(usize),
     Conflict(usize),
     Confirm(bool),
@@ -545,6 +546,21 @@ pub struct BookmarksModal {
     pub selected: usize,
 }
 
+// 全屏帮助页喵~ 左边一列分类，右边把键位摊开
+#[derive(Clone, Copy)]
+pub struct HelpModal {
+    pub category: usize,
+    pub scroll: u16,
+}
+
+impl Default for HelpModal {
+    fn default() -> Self {
+        Self { category: 0, scroll: 0 }
+    }
+}
+
+pub const HELP_CATEGORIES: usize = 7;
+
 // 批量重命名的小窗口喵~ 上面写模式，下面看预览
 pub struct BatchModal {
     pub paths: Vec<PathBuf>,
@@ -593,7 +609,7 @@ pub enum Modal {
     Bookmarks(BookmarksModal),
     Chmod(ChmodModal),
     Batch(BatchModal),
-    Help { scroll: u16 },
+    Help(HelpModal),
 }
 
 pub struct App {

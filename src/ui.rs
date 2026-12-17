@@ -21,6 +21,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         overlays::draw_settings(f, area, &app.settings, *modal, theme, &mut app.hits);
         return;
     }
+    // 帮助页也是整屏接管的喵~ 分类摊开来才看得舒服
+    if let Modal::Help(help) = &app.modal {
+        overlays::draw_help(f, *help, area, theme, &mut app.hits);
+        return;
+    }
 
     let rows = Layout::vertical([
         Constraint::Length(1),

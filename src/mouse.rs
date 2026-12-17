@@ -15,7 +15,7 @@ impl App {
                 } else if matches!(
                     self.modal,
                     Modal::Menu(_)
-                        | Modal::Help { .. }
+                        | Modal::Help(_)
                         | Modal::Info(_)
                         | Modal::Search(_)
                         | Modal::MultiInfo(_)
@@ -74,8 +74,11 @@ impl App {
                 let total = CONFLICT_CHOICES.len() as isize;
                 c.cursor = ((c.cursor as isize + delta.signum() as isize + total) % total) as usize;
             }
-            Modal::Help { scroll } => {
-                *scroll = scroll.saturating_add_signed(delta.clamp(-1, 1) as i16);
+            Modal::Help(help) => {
+                let total = HELP_CATEGORIES;
+                let step = delta.signum() as isize;
+                help.category = ((help.category as isize + step + total as isize) % total as isize) as usize;
+                help.scroll = 0;
             }
             Modal::Info(info) => {
                 info.scroll = info.scroll.saturating_add_signed(delta.clamp(-1, 1) as i16);
@@ -96,7 +99,7 @@ impl App {
             Hit::Hint(Hint::Bookmarks) => self.open_bookmarks(),
             Hit::Hint(Hint::Menu) => self.open_menu(),
             Hit::Hint(Hint::Settings) => self.open_settings(),
-            Hit::Hint(Hint::Help) => self.modal = Modal::Help { scroll: 0 },
+            Hit::Hint(Hint::Help) => self.modal = Modal::Help(HelpModal::default()),
             Hit::Hint(Hint::Quit) => self.quit = true,
             Hit::Parent(pane) => {
                 self.active = pane;
@@ -123,6 +126,12 @@ impl App {
                 self.activate_menu();
             }
             Hit::SettingsCategory(index) => self.settings_select_category(index),
+            Hit::HelpCategory(index) => {
+                if let Modal::Help(help) = &mut self.modal {
+                    help.category = index.min(HELP_CATEGORIES - 1);
+                    help.scroll = 0;
+                }
+            }
             Hit::SettingsRow(index) => self.settings_select_option(index),
             Hit::Conflict(index) => self.conflict_apply(index),
             Hit::Confirm(yes) => self.delete_apply(yes),
